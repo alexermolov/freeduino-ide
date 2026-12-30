@@ -22,6 +22,7 @@
   --font-ui: 'Nunito', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial,
     sans-serif;
   --font-mono: 'JetBrains Mono', 'Cascadia Code', Consolas, 'Courier New', monospace;
+  color-scheme: dark;
 }
 
 * {
@@ -243,6 +244,11 @@ select {
   border: none;
   background: transparent;
   max-width: 320px;
+}
+
+select option {
+  background: var(--bg-input);
+  color: var(--text);
 }
 
 .select-label select {
