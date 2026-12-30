@@ -96,6 +96,10 @@ func (m *Manager) Resolve() (string, error) {
 		m.bin = managed
 		return managed, nil
 	}
+	if p, ok := m.installBundledBinary(); ok {
+		m.bin = p
+		return p, nil
+	}
 	return "", ErrNotFound
 }
 

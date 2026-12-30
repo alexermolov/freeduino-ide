@@ -38,6 +38,9 @@ func NewApp() *App {
 func (a *App) startup(ctx context.Context) {
 	a.ctx = ctx
 	_ = os.MkdirAll(a.tc.WorkspaceDir(), 0o755)
+	if err := a.tc.SeedStarterLibraries(); err != nil {
+		println("seed starter libraries:", err.Error())
+	}
 }
 
 func (a *App) shutdown(ctx context.Context) {

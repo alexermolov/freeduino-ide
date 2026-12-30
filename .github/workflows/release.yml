@@ -1,0 +1,176 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+env:
+  WAILS_VERSION: v2.17.2
+  NODE_VERSION: '22'
+  ARDUINO_CLI_VERSION: '1.6.1'
+
+jobs:
+  build:
+    name: Build (${{ matrix.name }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: windows-amd64
+            os: windows-latest
+            platform: windows/amd64
+            bundled_platforms: windows-amd64
+          - name: linux-amd64
+            os: ubuntu-22.04
+            platform: linux/amd64
+            bundled_platforms: linux-amd64
+          - name: macos-universal
+            os: macos-latest
+            platform: darwin/universal
+            bundled_platforms: darwin-amd64,darwin-arm64
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install Wails CLI
+        shell: bash
+        run: |
+          go install github.com/wailsapp/wails/v2/cmd/wails@${WAILS_VERSION}
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+
+      - name: Install Linux dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgtk-3-dev libwebkit2gtk-4.0-dev
+
+      - name: Ensure NSIS (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          if (-not (Get-Command makensis -ErrorAction SilentlyContinue)) {
+            choco install nsis -y --no-progress
+          }
+
+      - name: Prepare bundled arduino-cli and starter libraries
+        shell: bash
+        run: >-
+          node scripts/prepare-bundled.mjs
+          --platforms "${{ matrix.bundled_platforms }}"
+          --version "${ARDUINO_CLI_VERSION}"
+
+      - name: Apply version from tag to wails.json
+        shell: bash
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          node -e '
+            const fs = require("fs");
+            const version = (process.env.TAG || "0.0.0").replace(/^v/, "");
+            const cfg = JSON.parse(fs.readFileSync("wails.json", "utf8"));
+            const author = (cfg.author && cfg.author.name) || cfg.name || "Freeduino";
+            const prev = cfg.info || {};
+            cfg.info = {
+              companyName: prev.companyName || "Freeduino",
+              productName: prev.productName || "Freeduino IDE",
+              productVersion: version,
+              copyright: prev.copyright || "Copyright \u00a9 " + new Date().getFullYear() + " " + author,
+              comments: prev.comments || "Arduino IDE alternative built with Wails"
+            };
+            fs.writeFileSync("wails.json", JSON.stringify(cfg, null, 2) + "\n");
+            console.log("App version: " + version);
+          '
+
+      - name: Build frontend
+        working-directory: frontend
+        run: npm ci
+        env:
+          CI: true
+
+      - name: Build application
+        shell: bash
+        run: |
+          EXTRA_ARGS=""
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            EXTRA_ARGS="-nsis"
+          fi
+          wails build -platform ${{ matrix.platform }} -clean -skipbindings $EXTRA_ARGS
+
+      - name: Package (Windows)
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          mkdir -p dist
+          cp build/bin/freeduino-ide.exe dist/freeduino-ide-windows-amd64.exe
+          if [ -f build/bin/freeduino-ide-amd64-installer.exe ]; then
+            cp build/bin/freeduino-ide-amd64-installer.exe dist/freeduino-ide-windows-amd64-installer.exe
+          fi
+          ls -la dist
+
+      - name: Package (Linux)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          mkdir -p dist
+          cp build/bin/freeduino-ide dist/freeduino-ide
+          cp README.md dist/README.md
+          tar -czf dist/freeduino-ide-linux-amd64.tar.gz -C dist freeduino-ide README.md
+          rm dist/freeduino-ide dist/README.md
+          ls -la dist
+
+      - name: Package (macOS)
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          mkdir -p dist
+          ditto -c -k --keepParent build/bin/freeduino-ide.app dist/freeduino-ide-macos-universal.zip
+          ls -la dist
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.name }}
+          path: dist/*
+          if-no-files-found: error
+
+  release:
+    name: Publish GitHub Release
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: List release files
+        run: ls -la dist
+
+      - name: Create release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.ref_name }}
+          name: Freeduino IDE ${{ github.ref_name }}
+          generate_release_notes: true
+          files: dist/*
+          fail_on_unmatched_files: true

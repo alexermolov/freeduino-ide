@@ -22,6 +22,10 @@
 - **Менеджер библиотек** — поиск, установка и удаление библиотек.
 - **Автоустановка `arduino-cli`** — если утилита не найдена, приложение
   скачивает последний релиз в свой каталог данных.
+- **Работа из коробки** — в релизных сборках `arduino-cli` и стартовый набор
+  популярных библиотек (ArduinoJson, Adafruit GFX/SSD1306/NeoPixel, DHT,
+  FastLED, OneWire, LiquidCrystal I2C, Servo, RTClib) встроены в приложение,
+  поэтому при первом запуске ничего не скачивается.
 - **Изолированные данные** — ядра, библиотеки и скетчи хранятся в каталоге
   приложения, не затрагивая глобальные настройки Arduino.
 
@@ -43,8 +47,15 @@ wails dev
 ## Сборка
 
 ```bash
+node scripts/prepare-bundled.mjs   # скачать arduino-cli и стартовые библиотеки
 wails build
 ```
+
+Скрипт `scripts/prepare-bundled.mjs` наполняет `internal/toolchain/bundled/`
+(бинарники `arduino-cli` для платформ) и `internal/toolchain/starter/libraries/`
+(стартовые библиотеки), которые встраиваются в приложение при сборке. Без него
+сборка тоже работает, но приложение будет скачивать `arduino-cli` при первом
+запуске, а стартовых библиотек не будет.
 
 Готовый бинарник: `build/bin/freeduino-ide.exe` (Windows) или
 `build/bin/freeduino-ide` (Linux/macOS).
