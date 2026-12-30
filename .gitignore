@@ -1,8 +1,42 @@
-build/bin
-node_modules
-frontend/dist
+# --- Сборка Wails / Go ---
+build/bin/
+/freeduino-ide
+/freeduino-ide.exe
+*.test
+*.out
+coverage.*
+*.prof
+*.tsbuildinfo
+
+# --- Временные каталоги проверок ---
+build/tmp-*/
+
+# --- Фронтенд ---
+node_modules/
+frontend/dist/
+
+# --- Встраиваемый тулчейн (scripts/prepare-bundled.mjs) ---
 internal/toolchain/bundled/arduino-cli-*
 internal/toolchain/starter/libraries/
 internal/toolchain/starter/core-*.tar.gz
 internal/toolchain/indexes/*.json
 internal/toolchain/indexes/*.gz
+
+# --- Локальная упаковка релиза ---
+/dist/
+
+# --- Окружение и логи ---
+.env
+.env.*
+!.env.example
+*.log
+
+# --- ОС и редакторы ---
+.DS_Store
+Thumbs.db
+Desktop.ini
+.idea/
+.vscode/
+.zed/
+*.swp
+*~
