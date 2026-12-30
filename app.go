@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	goruntime "runtime"
 	"sort"
 	"sync"
@@ -381,31 +382,63 @@ func (a *App) build(req BuildRequest, upload bool) (BuildResult, error) {
 		cancel()
 	}()
 
-	args := make([]string, 0, 8)
-	if upload {
-		args = append(args, "upload")
-		if req.Port != "" {
-			args = append(args, "-p", req.Port)
-		}
-		if req.Programmer != "" {
-			args = append(args, "--programmer", req.Programmer)
-		}
-	} else {
-		args = append(args, "compile")
-	}
-	if req.FQBN != "" {
-		args = append(args, "--fqbn", req.FQBN)
-	}
-	if req.Verbose {
-		args = append(args, "--verbose")
-	}
-	args = append(args, sketchDir)
-
 	// Make sure the embedded indexes are present so arduino-cli does not try to
 	// download them while compiling or uploading.
 	_ = a.tc.SeedBundledIndexes()
 
-	return a.runCommand(ctx, args...)
+	// arduino-cli upload only flashes an already compiled sketch: without a
+	// prior compile it looks in its own build cache and fails with "Compiled
+	// sketch not found". Compile into an explicit output directory first so both
+	// Verify and Upload are self-contained.
+	buildDir, err := a.prepareBuildDir(req.Sketch)
+	if err != nil {
+		return BuildResult{}, err
+	}
+
+	compileArgs := []string{"compile", "--output-dir", buildDir}
+	if req.FQBN != "" {
+		compileArgs = append(compileArgs, "--fqbn", req.FQBN)
+	}
+	if req.Verbose {
+		compileArgs = append(compileArgs, "--verbose")
+	}
+	compileArgs = append(compileArgs, sketchDir)
+
+	res, err := a.runCommand(ctx, compileArgs...)
+	if !res.Success || err != nil || !upload {
+		return res, err
+	}
+
+	uploadArgs := []string{"upload", "--input-dir", buildDir}
+	if req.Port != "" {
+		uploadArgs = append(uploadArgs, "-p", req.Port)
+	}
+	if req.Programmer != "" {
+		uploadArgs = append(uploadArgs, "--programmer", req.Programmer)
+	}
+	if req.FQBN != "" {
+		uploadArgs = append(uploadArgs, "--fqbn", req.FQBN)
+	}
+	if req.Verbose {
+		uploadArgs = append(uploadArgs, "--verbose")
+	}
+	uploadArgs = append(uploadArgs, sketchDir)
+
+	upRes, upErr := a.runCommand(ctx, uploadArgs...)
+	upRes.Output = res.Output + upRes.Output
+	return upRes, upErr
+}
+
+// prepareBuildDir returns a clean output directory for a sketch build.
+func (a *App) prepareBuildDir(sketch string) (string, error) {
+	dir := filepath.Join(a.tc.BuildDir(), sketch)
+	if err := os.RemoveAll(dir); err != nil {
+		return "", err
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return "", err
+	}
+	return dir, nil
 }
 
 // CancelBuild stops the running compile/upload command.

@@ -34,6 +34,7 @@ type Manager struct {
 	downloadDir  string
 	userDir      string
 	workspaceDir string
+	buildDir     string
 
 	compMu    sync.Mutex
 	compCache *CompletionIndex
@@ -57,12 +58,14 @@ func NewManager() *Manager {
 		downloadDir:  filepath.Join(base, "arduino", "downloads"),
 		userDir:      filepath.Join(base, "arduino", "user"),
 		workspaceDir: filepath.Join(base, "sketches"),
+		buildDir:     filepath.Join(base, "build"),
 	}
 }
 
 func (m *Manager) BaseDir() string      { return m.baseDir }
 func (m *Manager) WorkspaceDir() string { return m.workspaceDir }
 func (m *Manager) DataDir() string      { return m.dataDir }
+func (m *Manager) BuildDir() string     { return m.buildDir }
 
 func (m *Manager) env() []string {
 	return []string{
