@@ -843,6 +843,12 @@ input:focus {
   color: #b6c0d0;
 }
 
+.statusbar .btn.small {
+  height: 20px;
+  padding: 0 6px;
+  font-size: 11px;
+}
+
 /* ----------------------------------------------------------------- overlay */
 
 .overlay {

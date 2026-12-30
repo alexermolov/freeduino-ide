@@ -35,6 +35,18 @@ function line(stream: ConsoleStream, text: string): ConsoleLine {
 let jumpSeq = 0
 const baseName = (p: string): string => p.split(/[\\/]/).pop() || p
 
+const AUTO_SAVE_DELAY_MS = 1500
+const AUTO_SAVE_KEY = 'freeduino.autosave'
+let autoSaveTimer: ReturnType<typeof setTimeout> | null = null
+
+function readAutoSave(): boolean {
+  try {
+    return localStorage.getItem(AUTO_SAVE_KEY) !== '0'
+  } catch {
+    return true
+  }
+}
+
 interface State {
   // setup
   setup: main.SetupStatus | null
@@ -80,6 +92,7 @@ interface State {
   debugInfo: main.DebugInfo | null
   statusMessage: string
   errorMessage: string | null
+  autoSave: boolean
 
   // actions
   init: () => Promise<void>
@@ -132,6 +145,7 @@ interface State {
   setBottomTab: (tab: BottomTab) => void
   setBottomOpen: (open: boolean) => void
   setError: (msg: string | null) => void
+  setAutoSave: (enabled: boolean) => void
   loadDebugInfo: () => Promise<void>
 }
 
@@ -183,6 +197,7 @@ export const useStore = create<State>((set, get) => ({
   debugInfo: null,
   statusMessage: '',
   errorMessage: null,
+  autoSave: readAutoSave(),
 
   init: async () => {
     try {
@@ -313,6 +328,7 @@ export const useStore = create<State>((set, get) => ({
       fileContents: { ...state.fileContents, [path]: content },
       tabs: state.tabs.map((t) => (t.path === path ? { ...t, dirty: true } : t)),
     }))
+    scheduleAutoSave(path)
   },
 
   navigateToDefinition: async (target) => {
@@ -715,6 +731,14 @@ export const useStore = create<State>((set, get) => ({
   setBottomTab: (tab) => set({ bottomTab: tab, bottomOpen: true }),
   setBottomOpen: (open) => set({ bottomOpen: open }),
   setError: (msg) => set({ errorMessage: msg }),
+  setAutoSave: (enabled) => {
+    try {
+      localStorage.setItem(AUTO_SAVE_KEY, enabled ? '1' : '0')
+    } catch {
+      /* ignore storage errors */
+    }
+    set({ autoSave: enabled })
+  },
 
   loadDebugInfo: async () => {
     try {
@@ -724,3 +748,27 @@ export const useStore = create<State>((set, get) => ({
     }
   },
 }))
+
+// scheduleAutoSave debounces writing a single file after edits. It only arms a
+// timer when auto-save is enabled and clears the tab's dirty flag once the
+// write succeeds, unless the content changed again while the save was in flight.
+function scheduleAutoSave(path: string) {
+  if (!useStore.getState().autoSave) return
+  if (autoSaveTimer) clearTimeout(autoSaveTimer)
+  autoSaveTimer = setTimeout(() => {
+    autoSaveTimer = null
+    const state = useStore.getState()
+    const tab = state.tabs.find((t) => t.path === path)
+    if (!tab || !tab.dirty || tab.external) return
+    const content = state.fileContents[path] ?? ''
+    API.SaveFile(path, content)
+      .then(() => {
+        useStore.setState((s) => ({
+          tabs: s.tabs.map((t) =>
+            t.path === path && s.fileContents[path] === content ? { ...t, dirty: false } : t,
+          ),
+        }))
+      })
+      .catch((e) => useStore.setState({ errorMessage: errText(e) }))
+  }, AUTO_SAVE_DELAY_MS)
+}

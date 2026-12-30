@@ -8,6 +8,8 @@ export default function StatusBar() {
   const building = useStore((s) => s.building)
   const serialOpen = useStore((s) => s.serialOpen)
   const statusMessage = useStore((s) => s.statusMessage)
+  const autoSave = useStore((s) => s.autoSave)
+  const setAutoSave = useStore((s) => s.setAutoSave)
 
   return (
     <footer className="statusbar">
@@ -44,6 +46,13 @@ export default function StatusBar() {
         </>
       )}
       <span className="flex-spacer" />
+      <button
+        className={`btn small status-toggle ${autoSave ? 'active' : ''}`}
+        onClick={() => setAutoSave(!autoSave)}
+        title="Toggle automatic saving while typing"
+      >
+        AutoSave: {autoSave ? 'on' : 'off'}
+      </button>
       {statusMessage && <span className="status-msg">{statusMessage}</span>}
     </footer>
   )

@@ -51,6 +51,12 @@ func NewManager() *Manager {
 	} else {
 		base = filepath.Join(base, "freeduino-ide")
 	}
+	return NewManagerWithBase(base)
+}
+
+// NewManagerWithBase creates a Manager whose isolated directories live under
+// base. Tests use it to keep files out of the real user config directory.
+func NewManagerWithBase(base string) *Manager {
 	return &Manager{
 		baseDir:      base,
 		binDir:       filepath.Join(base, "bin"),

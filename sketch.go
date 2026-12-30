@@ -9,7 +9,28 @@ import (
 	"strings"
 )
 
-var sketchNameRe = regexp.MustCompile(`[^a-zA-Z0-9_\- ]`)
+// sketchNameRe matches characters that are not allowed in a sketch folder
+// name. Arduino sketch names may only contain letters, digits, underscores
+// and hyphens; spaces and other characters are rejected by arduino-cli.
+var sketchNameRe = regexp.MustCompile(`[^a-zA-Z0-9_\-]`)
+
+// sanitizeSketchName turns a user-supplied name into a valid Arduino sketch
+// folder name. Invalid characters are replaced with underscores and the name
+// is forced to start with a letter or underscore, matching the Arduino sketch
+// specification that arduino-cli enforces at compile time.
+func sanitizeSketchName(raw string) string {
+	name := strings.TrimSpace(raw)
+	name = sketchNameRe.ReplaceAllString(name, "_")
+	if name == "" {
+		return ""
+	}
+	c := name[0]
+	isLetter := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_'
+	if !isLetter {
+		name = "_" + name
+	}
+	return name
+}
 
 func (a *App) workspaceDir() string {
 	return a.tc.WorkspaceDir()
@@ -85,8 +106,8 @@ func (a *App) CreateSketch(name string) (Sketch, error) {
 	if name == "" {
 		return Sketch{}, errors.New("sketch name is empty")
 	}
-	name = sketchNameRe.ReplaceAllString(name, "_")
-	if name == "." || name == ".." {
+	name = sanitizeSketchName(name)
+	if name == "" {
 		return Sketch{}, errors.New("invalid sketch name")
 	}
 	dir := filepath.Join(a.workspaceDir(), name)

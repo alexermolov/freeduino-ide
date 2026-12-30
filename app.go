@@ -274,6 +274,7 @@ func (a *App) UpdateCoreIndex() (BuildResult, error) {
 		return BuildResult{Success: true, Output: out}, nil
 	}
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		emit("stdout", "[build cancelled]")
 		return BuildResult{Success: false, Output: out}, nil
 	}
 	return BuildResult{Success: false, Output: out}, err
