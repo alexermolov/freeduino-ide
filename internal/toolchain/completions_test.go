@@ -120,3 +120,99 @@ func TestParseHeaderCompletions(t *testing.T) {
 		t.Errorf("Instances[MyDevice] = %q, want Device", idx.Instances["MyDevice"])
 	}
 }
+
+const sampleForwardAndOverloads = `#ifndef FWD_H
+#define FWD_H
+class Widget;
+struct Plain;
+enum class Mode : uint8_t;
+enum class Color : uint8_t { RED, GREEN };
+enum Legacy { LEGACY_A, LEGACY_B };
+class Widget {
+ public:
+  void begin();
+};
+void overloaded(int a);
+void overloaded(const char* s);
+template <typename T>
+T clampValue(T v, T lo, T hi);
+int globalVar = compute(1);
+#endif
+`
+
+func TestForwardDeclsOverloadsAndEnums(t *testing.T) {
+	b := &completionBuilder{
+		members:   map[string][]CompletionSymbol{},
+		parents:   map[string][]string{},
+		instances: map[string]string{},
+	}
+	const file = "/libs/sample/fwd.h"
+	parseHeader(sampleForwardAndOverloads, file, b)
+	idx := b.finish()
+
+	syms := indexSymbols(idx.Symbols)
+
+	// Forward declarations must not shadow the real definition.
+	if s, ok := syms["Widget"]; !ok || s.Kind != "class" {
+		t.Errorf("Widget = %+v (present %v), want class from the definition", s, ok)
+	} else if s.Line != 8 {
+		t.Errorf("Widget line = %d, want 8 (the definition, not the forward decl)", s.Line)
+	}
+	if _, ok := syms["Plain"]; ok {
+		t.Error("forward-declared Plain should not be indexed")
+	}
+	if _, ok := syms["Mode"]; ok {
+		t.Error("forward-declared enum Mode should not be indexed")
+	}
+
+	// Scoped enum: enumerators live under the enum type, not globally.
+	if _, ok := syms["RED"]; ok {
+		t.Error("scoped enumerator RED should not leak into global symbols")
+	}
+	colorMembers := indexSymbols(idx.Members["Color"])
+	for _, want := range []string{"RED", "GREEN"} {
+		if _, ok := colorMembers[want]; !ok {
+			t.Errorf("Color members missing %q", want)
+		}
+	}
+
+	// Unscoped enum: enumerators stay global and are also members of the type.
+	if _, ok := syms["LEGACY_A"]; !ok {
+		t.Error("expected global constant LEGACY_A for unscoped enum")
+	}
+	legacyMembers := indexSymbols(idx.Members["Legacy"])
+	if _, ok := legacyMembers["LEGACY_B"]; !ok {
+		t.Error("Legacy members missing LEGACY_B")
+	}
+
+	// Overloads share a label but keep distinct parameter lists.
+	var overloads []CompletionSymbol
+	for _, s := range idx.Symbols {
+		if s.Label == "overloaded" {
+			overloads = append(overloads, s)
+		}
+	}
+	if len(overloads) != 2 {
+		t.Errorf("expected 2 overloads of overloaded, got %d", len(overloads))
+	}
+
+	// Template prefix is stripped so the signature is clean.
+	if s, ok := syms["clampValue"]; !ok {
+		t.Error("expected template function clampValue")
+	} else {
+		if len(s.Params) != 3 || s.Params[0] != "T v" {
+			t.Errorf("clampValue params = %v, want [T v T lo T hi]", s.Params)
+		}
+		if len(s.Detail) < len("template") || s.Detail[:len("template")] == "template" {
+			t.Errorf("clampValue detail still contains template prefix: %q", s.Detail)
+		}
+	}
+
+	// An initialized variable is a variable, not a bogus function from the call.
+	if s, ok := syms["globalVar"]; !ok || s.Kind != "variable" {
+		t.Errorf("globalVar = %+v (present %v), want variable", s, ok)
+	}
+	if _, ok := syms["compute"]; ok {
+		t.Error("initializer call compute() should not be indexed as a function")
+	}
+}

@@ -57,22 +57,100 @@ export function resolveDefinition(state: EditorState, pos: number): DefinitionTa
   return null
 }
 
+// Keywords that can precede an identifier at a call site but never act as a
+// declaration's type, so they must not be mistaken for a definition.
+const NON_TYPE_TOKENS = new Set([
+  'return', 'if', 'else', 'for', 'while', 'do', 'switch', 'case', 'default',
+  'goto', 'throw', 'new', 'delete', 'sizeof', 'operator', 'typedef', 'using',
+  'namespace', 'public', 'private', 'protected', 'co_return',
+])
+
+function firstNonSpaceChar(s: string): string {
+  for (let i = 0; i < s.length; i++) {
+    if (!/\s/.test(s[i])) return s[i]
+  }
+  return ''
+}
+
+function lastTokenInfo(s: string): { tok: string; start: number } | null {
+  let end = s.length
+  while (end > 0 && /\s/.test(s[end - 1])) end--
+  if (end === 0) return null
+  if (end >= 2 && s[end - 1] === '>' && s[end - 2] === '-') {
+    return { tok: '->', start: end - 2 }
+  }
+  let start = end
+  if (/[A-Za-z0-9_]/.test(s[end - 1])) {
+    while (start > 0 && /[A-Za-z0-9_]/.test(s[start - 1])) start--
+  } else if (s[end - 1] === ':') {
+    start = end - 1
+    if (start > 0 && s[start - 1] === ':') start--
+  } else {
+    start = end - 1
+  }
+  return { tok: s.slice(start, end), start }
+}
+
+const IDENT_RE = /^[A-Za-z_]\w*$/
+
+// isLocalDeclaration decides whether the identifier `word` occurring at `off`
+// is a declaration/definition rather than a use (a call, a member access, etc.).
+function isLocalDeclaration(text: string, off: number, word: string): boolean {
+  const before = text.slice(0, off)
+  const after = text.slice(off + word.length)
+
+  // #define WORD
+  if (/(?:^|\n)[ \t]*#[ \t]*define[ \t]+$/.test(before)) return true
+  // class/struct/enum/union TYPE
+  if (/\b(?:class|struct|enum|union)\s+$/.test(before)) return true
+
+  const trimmedBefore = before.replace(/\s+$/, '')
+  // a.b / a->b / destructor ~T: never a plain declaration
+  if (trimmedBefore.endsWith('.') || trimmedBefore.endsWith('->') || trimmedBefore.endsWith('~')) {
+    return false
+  }
+
+  // The character after the name must begin a declarator or initializer.
+  const nextCh = firstNonSpaceChar(after)
+  if (!nextCh || !'(=[;,){'.includes(nextCh)) return false
+
+  // Out-of-line definition `Ret Class::name`: strip the qualifier chain and
+  // require a real type token before it. A bare `Ns::name(` is a call.
+  if (trimmedBefore.endsWith('::')) {
+    const stripped = trimmedBefore.replace(/(?:[A-Za-z_]\w*\s*::\s*)+$/, '')
+    const q = lastTokenInfo(stripped)
+    return !!q && IDENT_RE.test(q.tok) && !NON_TYPE_TOKENS.has(q.tok)
+  }
+
+  const info = lastTokenInfo(trimmedBefore)
+  if (!info) return false
+  const { tok } = info
+  if (tok === '*' || tok === '&' || tok === '>') {
+    // Pointer/reference/template return type: require a type token before it.
+    const prior = lastTokenInfo(trimmedBefore.slice(0, info.start))
+    if (!prior) return false
+    return (
+      (IDENT_RE.test(prior.tok) && !NON_TYPE_TOKENS.has(prior.tok)) ||
+      prior.tok === '*' ||
+      prior.tok === '&' ||
+      prior.tok === '>'
+    )
+  }
+  if (IDENT_RE.test(tok)) return !NON_TYPE_TOKENS.has(tok)
+  return false
+}
+
 // findLocalDefinition searches the current document for a declaration of
 // `word`, ignoring the occurrence at cursorPos (which is likely a usage).
 function findLocalDefinition(state: EditorState, word: string, cursorPos: number): number | null {
   const text = state.doc.toString()
   const esc = word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-  const patterns = [
-    new RegExp(`#[ \\t]*define[ \\t]+${esc}\\b`),
-    new RegExp(`\\b(?:class|struct|enum)\\s+${esc}\\b`),
-    new RegExp(`\\b[A-Za-z_][\\w:<>,*&\\s]*\\s+${esc}\\s*\\(`),
-  ]
-  for (const re of patterns) {
-    const m = re.exec(text)
-    if (!m) continue
-    const idxInMatch = m[0].lastIndexOf(word)
-    const off = m.index + (idxInMatch >= 0 ? idxInMatch : 0)
-    if (off !== cursorPos) return off
+  const re = new RegExp(`\\b${esc}\\b`, 'g')
+  let m: RegExpExecArray | null
+  while ((m = re.exec(text))) {
+    const off = m.index
+    if (off === cursorPos) continue
+    if (isLocalDeclaration(text, off, word)) return off
   }
   return null
 }

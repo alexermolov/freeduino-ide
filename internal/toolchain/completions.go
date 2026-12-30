@@ -345,22 +345,27 @@ func parseEnum(ctx *parseCtx, header string, d decl, baseOffset, line int, inCla
 		h = h[idx+len("enum"):]
 	}
 	h = strings.TrimSpace(h)
+	scoped := false
 	for _, kw := range []string{"class", "struct"} {
 		if strings.HasPrefix(h, kw) && (len(h) == len(kw) || !isIdentPart(h[len(kw)])) {
 			h = strings.TrimSpace(h[len(kw):])
+			scoped = true
 			break
 		}
 	}
 	if c := singleColon(h); c >= 0 {
 		h = h[:c]
 	}
-	if name, _ := lastIdentifier(h); name != "" && !isReservedWord(name) {
-		sym := CompletionSymbol{Label: name, Kind: "type", File: ctx.file, Line: line}
+	enumName, _ := lastIdentifier(h)
+	if enumName != "" && !isReservedWord(enumName) {
+		sym := CompletionSymbol{Label: enumName, Kind: "type", File: ctx.file, Line: line}
 		if inClass {
 			ctx.b.addMember(clsName, sym)
 		} else {
 			ctx.b.addSymbol(sym)
 		}
+	} else {
+		enumName = ""
 	}
 	if !d.hasBody {
 		return
@@ -382,6 +387,15 @@ func parseEnum(ctx *parseCtx, header string, d decl, baseOffset, line int, inCla
 			Kind:  "constant",
 			File:  ctx.file,
 			Line:  ctx.lineIdx.line(baseOffset + d.bodyOffset + segOffset + lead),
+		}
+		// Enumerators are addressable as `EnumName::ITEM` for both scoped and
+		// unscoped enums, so expose them as members of the enum type.
+		if enumName != "" {
+			ctx.b.addMember(enumName, sym)
+		}
+		if scoped {
+			// Scoped enums do not leak their enumerators into the enclosing scope.
+			return
 		}
 		if inClass {
 			ctx.b.addMember(clsName, sym)
@@ -601,7 +615,14 @@ func dedupeSymbols(in []CompletionSymbol) []CompletionSymbol {
 		if s.Label == "" {
 			continue
 		}
-		if i, ok := seen[s.Label]; ok {
+		key := s.Label
+		if s.Kind == "function" || s.Kind == "method" {
+			// Keep overloads: overloaded functions share a label but differ in
+			// parameters and are all needed for signature help. Identical
+			// signatures still merge below.
+			key = s.Label + "\x00" + strings.Join(s.Params, ",")
+		}
+		if i, ok := seen[key]; ok {
 			if out[i].Detail == "" && s.Detail != "" {
 				out[i].Detail = s.Detail
 			}
@@ -614,7 +635,7 @@ func dedupeSymbols(in []CompletionSymbol) []CompletionSymbol {
 			}
 			continue
 		}
-		seen[s.Label] = len(out)
+		seen[key] = len(out)
 		out = append(out, s)
 	}
 	return out
@@ -851,6 +872,35 @@ func singleColon(s string) int {
 		return i
 	}
 	return -1
+}
+
+// stripTemplatePrefix removes a leading `template<...>` clause, returning the
+// declaration that follows it. The angle-bracket list is balanced so nested
+// template arguments are handled.
+func stripTemplatePrefix(s string) string {
+	if !strings.HasPrefix(s, "template") {
+		return s
+	}
+	if len(s) > len("template") && isIdentPart(s[len("template")]) {
+		return s
+	}
+	rest := strings.TrimSpace(s[len("template"):])
+	if !strings.HasPrefix(rest, "<") {
+		return s
+	}
+	depth := 0
+	for i := 0; i < len(rest); i++ {
+		switch rest[i] {
+		case '<':
+			depth++
+		case '>':
+			depth--
+			if depth == 0 {
+				return strings.TrimSpace(rest[i+1:])
+			}
+		}
+	}
+	return s
 }
 
 func stripLeadingSpecifiers(s string) string {
