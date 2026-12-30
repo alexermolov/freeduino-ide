@@ -1,0 +1,324 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	goruntime "runtime"
+	"sync"
+	"time"
+
+	wailsruntime "github.com/wailsapp/wails/v2/pkg/runtime"
+
+	"freeduino-ide/internal/serial"
+	"freeduino-ide/internal/toolchain"
+)
+
+// App is the Wails application backend.
+type App struct {
+	ctx    context.Context
+	tc     *toolchain.Manager
+	serial *serial.Monitor
+
+	buildMu     sync.Mutex
+	buildCancel context.CancelFunc
+}
+
+// NewApp creates a new App.
+func NewApp() *App {
+	return &App{
+		tc:     toolchain.NewManager(),
+		serial: serial.NewMonitor(),
+	}
+}
+
+func (a *App) startup(ctx context.Context) {
+	a.ctx = ctx
+	_ = os.MkdirAll(a.tc.WorkspaceDir(), 0o755)
+}
+
+func (a *App) shutdown(ctx context.Context) {
+	_ = a.serial.Close()
+	a.CancelBuild()
+}
+
+// ---------------------------------------------------------------------------
+// Toolchain setup
+// ---------------------------------------------------------------------------
+
+// GetSetupStatus reports whether arduino-cli is available.
+func (a *App) GetSetupStatus() SetupStatus {
+	st := SetupStatus{
+		BaseDir:      a.tc.BaseDir(),
+		WorkspaceDir: a.tc.WorkspaceDir(),
+		Platform:     goruntime.GOOS + "/" + goruntime.GOARCH,
+	}
+	if p, err := a.tc.Resolve(); err == nil {
+		st.Ready = true
+		st.BinaryPath = p
+		st.Version = a.toolchainVersion()
+	}
+	return st
+}
+
+func (a *App) toolchainVersion() string {
+	ctx, cancel := context.WithTimeout(a.ctx, 5*time.Second)
+	defer cancel()
+	out, err := a.tc.Run(ctx, nil, "version", "--format", "json")
+	if err != nil {
+		return ""
+	}
+	var m map[string]interface{}
+	if err := json.Unmarshal([]byte(out), &m); err != nil {
+		return ""
+	}
+	for _, k := range []string{"VersionString", "Version"} {
+		if v, ok := m[k].(string); ok && v != "" {
+			return v
+		}
+	}
+	return ""
+}
+
+// EnsureToolchain locates or downloads arduino-cli.
+func (a *App) EnsureToolchain() (SetupStatus, error) {
+	progress := func(msg string) {
+		wailsruntime.EventsEmit(a.ctx, "setup:progress", msg)
+	}
+	if _, err := a.tc.Ensure(a.ctx, progress); err != nil {
+		return a.GetSetupStatus(), err
+	}
+	return a.GetSetupStatus(), nil
+}
+
+// ---------------------------------------------------------------------------
+// Boards / cores / libraries / programmers
+// ---------------------------------------------------------------------------
+
+func (a *App) ListBoards() ([]toolchain.Board, error) {
+	return a.tc.ListBoards(a.ctx)
+}
+
+func (a *App) ListPorts() ([]toolchain.Port, error) {
+	return a.tc.ListPorts(a.ctx)
+}
+
+func (a *App) ListCores() ([]toolchain.Core, error) {
+	return a.tc.ListCores(a.ctx)
+}
+
+func (a *App) SearchCores(query string) ([]toolchain.Core, error) {
+	return a.tc.SearchCores(a.ctx, query)
+}
+
+func (a *App) ListLibraries() ([]toolchain.Library, error) {
+	return a.tc.ListLibraries(a.ctx)
+}
+
+func (a *App) SearchLibraries(query string) ([]toolchain.Library, error) {
+	return a.tc.SearchLibraries(a.ctx, query)
+}
+
+func (a *App) ListProgrammers() ([]toolchain.Programmer, error) {
+	return a.tc.ListProgrammers(a.ctx)
+}
+
+func (a *App) UpdateCoreIndex() (BuildResult, error) {
+	return a.runCommand(a.ctx, "core", "update-index")
+}
+
+func (a *App) InstallCore(id string) (BuildResult, error) {
+	return a.installCommand("core", "install", id)
+}
+
+func (a *App) UpdateCore(id string) (BuildResult, error) {
+	return a.installCommand("core", "upgrade", id)
+}
+
+func (a *App) RemoveCore(id string) (BuildResult, error) {
+	return a.installCommand("core", "uninstall", id)
+}
+
+func (a *App) InstallLibrary(name string) (BuildResult, error) {
+	return a.installCommand("lib", "install", name)
+}
+
+func (a *App) UninstallLibrary(name string) (BuildResult, error) {
+	return a.installCommand("lib", "uninstall", name)
+}
+
+// installCommand runs a core/library management command and refreshes the
+// completion index since installed headers may have changed.
+func (a *App) installCommand(args ...string) (BuildResult, error) {
+	res, err := a.runCommand(a.ctx, args...)
+	a.tc.InvalidateCompletions()
+	return res, err
+}
+
+// GetCompletionIndex returns code-completion symbols scanned from the
+// currently installed libraries and cores.
+func (a *App) GetCompletionIndex() toolchain.CompletionIndex {
+	return a.tc.CompletionIndex()
+}
+
+// ReadExternalFile reads a header file from the installed libraries or cores.
+// It is used by go-to-definition to open a symbol's source.
+func (a *App) ReadExternalFile(path string) (string, error) {
+	full, err := a.tc.ResolveExternalFile(path)
+	if err != nil {
+		return "", err
+	}
+	data, err := os.ReadFile(full)
+	if err != nil {
+		return "", err
+	}
+	return string(data), nil
+}
+
+// ---------------------------------------------------------------------------
+// Build / upload
+// ---------------------------------------------------------------------------
+
+// Compile runs arduino-cli compile for the sketch.
+func (a *App) Compile(req BuildRequest) (BuildResult, error) {
+	return a.build(req, false)
+}
+
+// Upload compiles and uploads the sketch to the board.
+func (a *App) Upload(req BuildRequest) (BuildResult, error) {
+	return a.build(req, true)
+}
+
+func (a *App) build(req BuildRequest, upload bool) (BuildResult, error) {
+	sketchDir, err := a.resolveSketchDir(req.Sketch)
+	if err != nil {
+		return BuildResult{}, err
+	}
+
+	a.buildMu.Lock()
+	if a.buildCancel != nil {
+		a.buildMu.Unlock()
+		return BuildResult{}, errors.New("a build is already in progress")
+	}
+	ctx, cancel := context.WithCancel(a.ctx)
+	a.buildCancel = cancel
+	a.buildMu.Unlock()
+
+	defer func() {
+		a.buildMu.Lock()
+		a.buildCancel = nil
+		a.buildMu.Unlock()
+		cancel()
+	}()
+
+	args := make([]string, 0, 8)
+	if upload {
+		args = append(args, "upload")
+		if req.Port != "" {
+			args = append(args, "-p", req.Port)
+		}
+		if req.Programmer != "" {
+			args = append(args, "--programmer", req.Programmer)
+		}
+	} else {
+		args = append(args, "compile")
+	}
+	if req.FQBN != "" {
+		args = append(args, "--fqbn", req.FQBN)
+	}
+	if req.Verbose {
+		args = append(args, "--verbose")
+	}
+	args = append(args, sketchDir)
+
+	return a.runCommand(ctx, args...)
+}
+
+// CancelBuild stops the running compile/upload command.
+func (a *App) CancelBuild() {
+	a.buildMu.Lock()
+	defer a.buildMu.Unlock()
+	if a.buildCancel != nil {
+		a.buildCancel()
+	}
+}
+
+// runCommand runs an arduino-cli command, streaming output via events.
+func (a *App) runCommand(ctx context.Context, args ...string) (BuildResult, error) {
+	emit := func(stream, text string) {
+		wailsruntime.EventsEmit(a.ctx, "build:output", BuildEvent{Stream: stream, Text: text})
+	}
+	out, err := a.tc.Run(ctx, emit, args...)
+	if err == nil {
+		return BuildResult{Success: true, Output: out}, nil
+	}
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		wailsruntime.EventsEmit(a.ctx, "build:output", BuildEvent{Stream: "stdout", Text: "[build cancelled]"})
+		return BuildResult{Success: false, Output: out}, nil
+	}
+	var exitErr *exec.ExitError
+	if errors.As(err, &exitErr) {
+		return BuildResult{Success: false, Output: out}, nil
+	}
+	if errors.Is(err, toolchain.ErrNotFound) {
+		return BuildResult{Success: false, Output: out}, fmt.Errorf("arduino-cli is not installed; run setup first")
+	}
+	return BuildResult{Success: false, Output: out}, err
+}
+
+// ---------------------------------------------------------------------------
+// Serial monitor
+// ---------------------------------------------------------------------------
+
+func (a *App) SerialListPorts() ([]string, error) {
+	return a.serial.ListPorts()
+}
+
+func (a *App) SerialOpen(port string, baud int) error {
+	err := a.serial.Open(port, baud, func(data string) {
+		wailsruntime.EventsEmit(a.ctx, "serial:data", data)
+	})
+	if err == nil {
+		wailsruntime.EventsEmit(a.ctx, "serial:state", SerialState{Open: true, Port: port, Baud: baud})
+	}
+	return err
+}
+
+func (a *App) SerialClose() error {
+	err := a.serial.Close()
+	wailsruntime.EventsEmit(a.ctx, "serial:state", SerialState{Open: false})
+	return err
+}
+
+func (a *App) SerialSend(data string) error {
+	return a.serial.Write(data)
+}
+
+func (a *App) SerialStatus() SerialState {
+	return SerialState{Open: a.serial.IsOpen()}
+}
+
+// ---------------------------------------------------------------------------
+// Debugger
+// ---------------------------------------------------------------------------
+
+// GetDebugInfo returns debugger capability information.
+func (a *App) GetDebugInfo() DebugInfo {
+	return DebugInfo{
+		Supported: false,
+		Message: "Full source-level debugging is not implemented in this build. " +
+			"Hardware debugging requires an ARM Cortex-M board (Zero, MKR, Nano 33, Portenta) " +
+			"with a CMSIS-DAP probe. Classic AVR boards (Uno, Nano, Mega) have no hardware " +
+			"debugging support; use Serial.println() or debugWIRE.",
+		Boards: []string{
+			"arduino:samd:arduino_zero_native",
+			"arduino:samd:mkr1000",
+			"arduino:samd:nano_33_iot",
+			"arduino:mbed_nano:nano33ble",
+			"arduino:mbed_portenta:envie_m7",
+		},
+	}
+}

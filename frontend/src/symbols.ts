@@ -1,0 +1,43 @@
+// Shared symbol index scanned from installed libraries and cores. Used by
+// autocompletion, signature help and go-to-definition.
+
+export interface CompletionSymbol {
+  label: string
+  kind: string
+  detail?: string
+  params?: string[]
+  file?: string
+  line?: number
+}
+
+export interface CompletionIndex {
+  symbols: CompletionSymbol[]
+  members: Record<string, CompletionSymbol[]>
+  instances: Record<string, string>
+}
+
+const EMPTY: CompletionIndex = { symbols: [], members: {}, instances: {} }
+let index: CompletionIndex = EMPTY
+
+export function setCompletionIndex(next: Partial<CompletionIndex> | null | undefined) {
+  if (!next) {
+    index = EMPTY
+    return
+  }
+  index = {
+    symbols: next.symbols ?? [],
+    members: next.members ?? {},
+    instances: next.instances ?? {},
+  }
+}
+
+export function getCompletionIndex(): CompletionIndex {
+  return index
+}
+
+// resolveMember returns the members of the class/namespace referenced by
+// `target` (resolving known global object instances to their class).
+export function resolveMembers(target: string, idx: CompletionIndex = index): CompletionSymbol[] {
+  const cls = idx.instances[target]
+  return (cls && idx.members[cls]) || idx.members[target] || []
+}
