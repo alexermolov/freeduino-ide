@@ -14,9 +14,10 @@ export interface CompletionIndex {
   symbols: CompletionSymbol[]
   members: Record<string, CompletionSymbol[]>
   instances: Record<string, string>
+  headers: string[]
 }
 
-const EMPTY: CompletionIndex = { symbols: [], members: {}, instances: {} }
+const EMPTY: CompletionIndex = { symbols: [], members: {}, instances: {}, headers: [] }
 let index: CompletionIndex = EMPTY
 
 export function setCompletionIndex(next: Partial<CompletionIndex> | null | undefined) {
@@ -28,6 +29,7 @@ export function setCompletionIndex(next: Partial<CompletionIndex> | null | undef
     symbols: next.symbols ?? [],
     members: next.members ?? {},
     instances: next.instances ?? {},
+    headers: next.headers ?? [],
   }
 }
 

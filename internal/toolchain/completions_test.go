@@ -1,6 +1,10 @@
 package toolchain
 
-import "testing"
+import (
+	"os"
+	"path/filepath"
+	"testing"
+)
 
 const sampleHeader = `#ifndef SAMPLE_H
 #define SAMPLE_H
@@ -118,6 +122,45 @@ func TestParseHeaderCompletions(t *testing.T) {
 	// Instance mapping for `MyDevice.` completion.
 	if idx.Instances["MyDevice"] != "Device" {
 		t.Errorf("Instances[MyDevice] = %q, want Device", idx.Instances["MyDevice"])
+	}
+}
+
+func TestCompletionIndexHeaders(t *testing.T) {
+	base := t.TempDir()
+	userDir := filepath.Join(base, "user")
+	dataDir := filepath.Join(base, "data")
+
+	libHeader := filepath.Join(userDir, "libraries", "MyLib", "src", "MyLib.h")
+	if err := os.MkdirAll(filepath.Dir(libHeader), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(libHeader, []byte("class Foo {};\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Headers under examples/ must not be offered for include completion.
+	exampleHeader := filepath.Join(userDir, "libraries", "MyLib", "examples", "Demo", "Demo.h")
+	if err := os.MkdirAll(filepath.Dir(exampleHeader), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(exampleHeader, []byte("void demo();\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	m := &Manager{userDir: userDir, dataDir: dataDir}
+	idx := m.buildCompletionIndex()
+
+	found := false
+	for _, h := range idx.Headers {
+		if h == "MyLib.h" {
+			found = true
+		}
+		if h == "Demo.h" {
+			t.Error("example header Demo.h should not be indexed")
+		}
+	}
+	if !found {
+		t.Errorf("Headers = %v, want to contain MyLib.h", idx.Headers)
 	}
 }
 

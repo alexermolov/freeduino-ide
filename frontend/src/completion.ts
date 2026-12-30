@@ -45,6 +45,7 @@ function toCompletion(s: CompletionSymbol): Completion {
 
 const wordRe = /[A-Za-z_]\w*/
 const ACCESS_RE = /([A-Za-z_]\w*)\s*(?:\.|->|::)\s*$/
+const INCLUDE_RE = /^\s*#\s*include\s*([<"])([^\s<>"]*)$/
 const MAX_OPTIONS = 400
 
 function startsWithCI(label: string, prefix: string): boolean {
@@ -66,6 +67,23 @@ function buildOptions(symbols: CompletionSymbol[], prefixLower: string): Complet
 
 export function arduinoCompletions(context: CompletionContext): CompletionResult | null {
   const idx = getCompletionIndex()
+
+  // `#include <...>` / `#include "..."`: suggest header names from the
+  // installed libraries and cores.
+  const lineStart = context.state.doc.lineAt(context.pos).from
+  const lineBefore = context.state.sliceDoc(lineStart, context.pos)
+  const inc = INCLUDE_RE.exec(lineBefore)
+  if (inc) {
+    const prefix = inc[2]
+    if (!prefix && !context.explicit) return null
+    const from = context.pos - prefix.length
+    const options = buildOptions(
+      idx.headers.map((h) => ({ label: h, kind: 'header' })),
+      prefix.toLowerCase(),
+    )
+    return options.length ? { from, options } : null
+  }
+
   const word = context.matchBefore(wordRe)
   const from = word ? word.from : context.pos
   const prefix = word ? context.state.sliceDoc(word.from, word.to) : ''

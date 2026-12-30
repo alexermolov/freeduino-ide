@@ -30,6 +30,9 @@ type CompletionIndex struct {
 	Symbols   []CompletionSymbol            `json:"symbols"`
 	Members   map[string][]CompletionSymbol `json:"members"`
 	Instances map[string]string             `json:"instances"`
+	// Headers holds the base file names of headers from installed libraries
+	// and cores, used to complete `#include` directives.
+	Headers []string `json:"headers"`
 }
 
 const (
@@ -69,7 +72,11 @@ func (m *Manager) buildCompletionIndex() CompletionIndex {
 		parents:   map[string][]string{},
 		instances: map[string]string{},
 	}
+	headerSet := map[string]bool{}
 	for _, f := range m.headerFiles() {
+		if name := filepath.Base(f); name != "" {
+			headerSet[name] = true
+		}
 		data, err := os.ReadFile(f)
 		if err != nil || len(data) == 0 {
 			continue
@@ -79,7 +86,14 @@ func (m *Manager) buildCompletionIndex() CompletionIndex {
 		}
 		parseHeader(string(data), f, b)
 	}
-	return b.finish()
+	idx := b.finish()
+	headers := make([]string, 0, len(headerSet))
+	for name := range headerSet {
+		headers = append(headers, name)
+	}
+	sort.Strings(headers)
+	idx.Headers = headers
+	return idx
 }
 
 // externalRoots are the directories a source file may be opened from for

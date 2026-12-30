@@ -181,10 +181,11 @@ export namespace toolchain {
 	        this.line = source["line"];
 	    }
 	}
-	export class CompletionIndex {
+	    export class CompletionIndex {
 	    symbols: CompletionSymbol[];
 	    members: Record<string, Array<CompletionSymbol>>;
 	    instances: Record<string, string>;
+	    headers: string[];
 	
 	    static createFrom(source: any = {}) {
 	        return new CompletionIndex(source);
@@ -195,6 +196,7 @@ export namespace toolchain {
 	        this.symbols = this.convertValues(source["symbols"], CompletionSymbol);
 	        this.members = this.convertValues(source["members"], Array<CompletionSymbol>, true);
 	        this.instances = source["instances"];
+	        this.headers = source["headers"];
 	    }
 	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
