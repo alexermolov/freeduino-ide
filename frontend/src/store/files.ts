@@ -21,17 +21,28 @@ export interface FilesSlice {
 
 export const createFilesSlice: StateCreator<StoreState, [], [], FilesSlice> = (set, get) => {
   let jumpSeq = 0
-  let autoSaveTimer: ReturnType<typeof setTimeout> | null = null
+  const autoSaveTimers = new Map<string, ReturnType<typeof setTimeout>>()
 
-  // scheduleAutoSave debounces writing a single file after edits. It only arms a
-  // timer when auto-save is enabled and clears the tab's dirty flag once the
-  // write succeeds, unless the content changed again while the save was in flight.
+  const cancelAutoSave = (path: string) => {
+    const timer = autoSaveTimers.get(path)
+    if (timer !== undefined) {
+      clearTimeout(timer)
+      autoSaveTimers.delete(path)
+    }
+  }
+
+  // scheduleAutoSave debounces writing a single file after edits. Each path has
+  // its own timer so editing one file never cancels a pending save of another.
+  // It only arms a timer when auto-save is enabled and clears the tab's dirty
+  // flag once the write succeeds, unless the content changed again while the
+  // save was in flight.
   const scheduleAutoSave = (path: string) => {
     if (!get().autoSave) return
-    if (autoSaveTimer) clearTimeout(autoSaveTimer)
-    autoSaveTimer = setTimeout(() => {
-      autoSaveTimer = null
+    cancelAutoSave(path)
+    const timer = setTimeout(() => {
+      autoSaveTimers.delete(path)
       const state = get()
+      if (!state.autoSave) return
       const tab = state.tabs.find((t) => t.path === path)
       if (!tab || !tab.dirty || tab.external) return
       const content = state.fileContents[path] ?? ''
@@ -45,6 +56,7 @@ export const createFilesSlice: StateCreator<StoreState, [], [], FilesSlice> = (s
         })
         .catch((e) => set({ errorMessage: errText(e) }))
     }, AUTO_SAVE_DELAY_MS)
+    autoSaveTimers.set(path, timer)
   }
 
   return {
@@ -73,6 +85,7 @@ export const createFilesSlice: StateCreator<StoreState, [], [], FilesSlice> = (s
     },
 
     closeTab: (path: string) => {
+      cancelAutoSave(path)
       set((state) => {
         const tabs = state.tabs.filter((t) => t.path !== path)
         const fileContents = { ...state.fileContents }
@@ -126,6 +139,7 @@ export const createFilesSlice: StateCreator<StoreState, [], [], FilesSlice> = (s
       if (tabs.find((t) => t.path === activePath)?.external) return
       try {
         await API.SaveFile(activePath, fileContents[activePath] ?? '')
+        cancelAutoSave(activePath)
         set((state) => ({
           tabs: state.tabs.map((t) => (t.path === activePath ? { ...t, dirty: false } : t)),
           statusMessage: `Saved ${activePath}`,
@@ -143,6 +157,7 @@ export const createFilesSlice: StateCreator<StoreState, [], [], FilesSlice> = (s
       try {
         for (const t of dirty) {
           await API.SaveFile(t.path, fileContents[t.path] ?? '')
+          cancelAutoSave(t.path)
         }
         set((state) => ({
           tabs: state.tabs.map((t) => (t.dirty && !t.external ? { ...t, dirty: false } : t)),

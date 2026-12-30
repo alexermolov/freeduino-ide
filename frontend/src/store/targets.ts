@@ -41,8 +41,13 @@ export const createTargetsSlice: StateCreator<StoreState, [], [], TargetsSlice> 
         API.ListPorts().catch(() => [] as toolchain.Port[]),
         API.ListProgrammers().catch(() => [] as toolchain.Programmer[]),
       ])
-      const fqbn = get().fqbn || pickDefaultBoard(boards)
-      const port = get().port || ports[0]?.address || ''
+      const { fqbn: currentFqbn, port: currentPort } = get()
+      const fqbn = boards.some((b) => b.fqbn === currentFqbn)
+        ? currentFqbn
+        : pickDefaultBoard(boards)
+      const port = ports.some((p) => p.address === currentPort)
+        ? currentPort
+        : ports[0]?.address || ''
       set({ boards, ports, programmers, fqbn, port })
     } catch (e) {
       set({ errorMessage: errText(e) })

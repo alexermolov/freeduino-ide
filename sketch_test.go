@@ -41,6 +41,46 @@ func TestSafeJoinRejectsEscapes(t *testing.T) {
 	}
 }
 
+func TestSafeJoinRejectsEmptyAndRoot(t *testing.T) {
+	base := t.TempDir()
+	for _, p := range []string{"", ".", "./", "a/..", "a/../"} {
+		if _, err := safeJoin(base, p); err == nil {
+			t.Errorf("safeJoin(%q) succeeded; want error", p)
+		}
+	}
+}
+
+func TestDeleteSketchRejectsWorkspaceRoot(t *testing.T) {
+	a := newTestApp(t)
+	if _, err := a.CreateSketch("Blink"); err != nil {
+		t.Fatalf("CreateSketch: %v", err)
+	}
+	for _, name := range []string{"", ".", "Blink/.."} {
+		if err := a.DeleteSketch(name); err == nil {
+			t.Errorf("DeleteSketch(%q) succeeded; want error", name)
+		}
+	}
+	if _, err := a.OpenSketch("Blink"); err != nil {
+		t.Fatalf("sketch was deleted by a rejected DeleteSketch: %v", err)
+	}
+}
+
+func TestPrepareBuildDirRejectsInvalidSketch(t *testing.T) {
+	a := newTestApp(t)
+	for _, name := range []string{"", ".", "..", "sub/dir", `sub\dir`} {
+		if _, err := a.prepareBuildDir(name); err == nil {
+			t.Errorf("prepareBuildDir(%q) succeeded; want error", name)
+		}
+	}
+	dir, err := a.prepareBuildDir("Blink")
+	if err != nil {
+		t.Fatalf("prepareBuildDir(Blink): %v", err)
+	}
+	if want := filepath.Join(a.tc.BuildDir(), "Blink"); dir != want {
+		t.Fatalf("prepareBuildDir(Blink) = %q; want %q", dir, want)
+	}
+}
+
 func TestCreateSketchSanitizesName(t *testing.T) {
 	a := newTestApp(t)
 	cases := []struct{ in, want string }{

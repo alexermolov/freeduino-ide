@@ -36,10 +36,11 @@ func (a *App) workspaceDir() string {
 	return a.tc.WorkspaceDir()
 }
 
-// safeJoin joins rel onto base, refusing paths that escape base.
+// safeJoin joins rel onto base, refusing paths that escape base or refer to
+// base itself (an empty or "." path would otherwise target the whole workspace).
 func safeJoin(base, rel string) (string, error) {
 	rel = filepath.Clean(rel)
-	if filepath.IsAbs(rel) || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) || strings.HasPrefix(rel, "../") {
+	if rel == "" || rel == "." || filepath.IsAbs(rel) || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) || strings.HasPrefix(rel, "../") {
 		return "", errors.New("invalid path")
 	}
 	full := filepath.Join(base, rel)

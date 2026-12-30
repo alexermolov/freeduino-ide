@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	goruntime "runtime"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -266,10 +267,15 @@ func (a *App) ListProgrammers() ([]toolchain.Programmer, error) {
 }
 
 func (a *App) UpdateCoreIndex() (BuildResult, error) {
+	ctx, done, err := a.beginOperation()
+	if err != nil {
+		return BuildResult{}, err
+	}
+	defer done()
 	emit := func(stream, text string) {
 		wailsruntime.EventsEmit(a.ctx, "build:output", BuildEvent{Stream: stream, Text: text})
 	}
-	out, err := a.tc.UpdateIndexes(a.ctx, emit)
+	out, err := a.tc.UpdateIndexes(ctx, emit)
 	if err == nil {
 		return BuildResult{Success: true, Output: out}, nil
 	}
@@ -309,7 +315,12 @@ func (a *App) installCommand(args ...string) (BuildResult, error) {
 	// Make sure the indexes are present so core/library installs resolve URLs
 	// from the local copies; this never touches the network.
 	_ = a.tc.SeedBundledIndexes()
-	res, err := a.runCommand(a.ctx, args...)
+	ctx, done, err := a.beginOperation()
+	if err != nil {
+		return BuildResult{}, err
+	}
+	defer done()
+	res, err := a.runCommand(ctx, args...)
 	a.tc.InvalidateCompletions()
 	return res, err
 }
@@ -367,21 +378,11 @@ func (a *App) build(req BuildRequest, upload bool) (BuildResult, error) {
 		return BuildResult{}, err
 	}
 
-	a.buildMu.Lock()
-	if a.buildCancel != nil {
-		a.buildMu.Unlock()
-		return BuildResult{}, errors.New("a build is already in progress")
+	ctx, done, err := a.beginOperation()
+	if err != nil {
+		return BuildResult{}, err
 	}
-	ctx, cancel := context.WithCancel(a.ctx)
-	a.buildCancel = cancel
-	a.buildMu.Unlock()
-
-	defer func() {
-		a.buildMu.Lock()
-		a.buildCancel = nil
-		a.buildMu.Unlock()
-		cancel()
-	}()
+	defer done()
 
 	// Make sure the embedded indexes are present so arduino-cli does not try to
 	// download them while compiling or uploading.
@@ -430,9 +431,33 @@ func (a *App) build(req BuildRequest, upload bool) (BuildResult, error) {
 	return upRes, upErr
 }
 
-// prepareBuildDir returns a clean output directory for a sketch build.
+// beginOperation reserves the single compile/upload/toolchain slot. The
+// returned cleanup func must be called when the operation finishes.
+func (a *App) beginOperation() (context.Context, func(), error) {
+	a.buildMu.Lock()
+	defer a.buildMu.Unlock()
+	if a.buildCancel != nil {
+		return nil, nil, errors.New("a build is already in progress")
+	}
+	ctx, cancel := context.WithCancel(a.ctx)
+	a.buildCancel = cancel
+	return ctx, func() {
+		a.buildMu.Lock()
+		a.buildCancel = nil
+		a.buildMu.Unlock()
+		cancel()
+	}, nil
+}
+
+// prepareBuildDir returns a clean output directory for a sketch build. The
+// sketch name must be a single path element so RemoveAll can never escape the
+// build directory or wipe it.
 func (a *App) prepareBuildDir(sketch string) (string, error) {
-	dir := filepath.Join(a.tc.BuildDir(), sketch)
+	name := filepath.Clean(sketch)
+	if name == "" || name == "." || name == ".." || filepath.IsAbs(name) || strings.ContainsAny(name, `/\`) {
+		return "", errors.New("invalid sketch name")
+	}
+	dir := filepath.Join(a.tc.BuildDir(), name)
 	if err := os.RemoveAll(dir); err != nil {
 		return "", err
 	}
@@ -485,6 +510,8 @@ func (a *App) SerialListPorts() ([]string, error) {
 func (a *App) SerialOpen(port string, baud int) error {
 	err := a.serial.Open(port, baud, func(data string) {
 		wailsruntime.EventsEmit(a.ctx, "serial:data", data)
+	}, func() {
+		wailsruntime.EventsEmit(a.ctx, "serial:state", SerialState{Open: false})
 	})
 	if err == nil {
 		wailsruntime.EventsEmit(a.ctx, "serial:state", SerialState{Open: true, Port: port, Baud: baud})

@@ -26,8 +26,9 @@ func (m *Monitor) ListPorts() ([]string, error) {
 }
 
 // Open opens portName at the given baud rate and streams incoming data to
-// onData.
-func (m *Monitor) Open(portName string, baud int, onData func(string)) error {
+// onData. An optional onDrop callback is invoked if the port is lost
+// unexpectedly (for example when the board is unplugged).
+func (m *Monitor) Open(portName string, baud int, onData func(string), onDrop ...func()) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.port != nil {
@@ -46,11 +47,15 @@ func (m *Monitor) Open(portName string, baud int, onData func(string)) error {
 	_ = p.SetReadTimeout(200 * time.Millisecond)
 	m.port = p
 	m.stopCh = make(chan struct{})
-	go m.readLoop(p, m.stopCh, onData)
+	var drop func()
+	if len(onDrop) > 0 {
+		drop = onDrop[0]
+	}
+	go m.readLoop(p, m.stopCh, onData, drop)
 	return nil
 }
 
-func (m *Monitor) readLoop(p serial.Port, stop chan struct{}, onData func(string)) {
+func (m *Monitor) readLoop(p serial.Port, stop chan struct{}, onData func(string), onDrop func()) {
 	buf := make([]byte, 2048)
 	for {
 		select {
@@ -63,9 +68,29 @@ func (m *Monitor) readLoop(p serial.Port, stop chan struct{}, onData func(string
 			onData(string(buf[:n]))
 		}
 		if err != nil {
+			// A read error while this session is still active means the port
+			// disappeared (cable unplugged, board reset, ...). Reset the monitor
+			// state so a new Open is possible and let the caller know.
+			if m.resetIfCurrent(p, stop) && onDrop != nil {
+				onDrop()
+			}
 			return
 		}
 	}
+}
+
+// resetIfCurrent clears the port state when stop still identifies the active
+// session, returning true if the state was reset by this call.
+func (m *Monitor) resetIfCurrent(p serial.Port, stop chan struct{}) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.stopCh != stop {
+		return false
+	}
+	_ = p.Close()
+	m.port = nil
+	m.stopCh = nil
+	return true
 }
 
 // Write sends data to the open port.

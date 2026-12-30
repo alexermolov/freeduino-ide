@@ -86,6 +86,12 @@ export default function Explorer() {
                   title={isExpanded ? 'Collapse' : 'Expand'}
                   onClick={(e) => {
                     e.stopPropagation()
+                    // File lists are only available for the active sketch, so
+                    // expanding an inactive sketch first opens it.
+                    if (!isActive) {
+                      void openSketch(s.name)
+                      return
+                    }
                     setExpandedSketch(isExpanded ? null : s.name)
                   }}
                 >
