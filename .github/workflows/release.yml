@@ -29,10 +29,6 @@ jobs:
             os: ubuntu-22.04
             platform: linux/amd64
             bundled_platforms: linux-amd64
-          - name: macos-universal
-            os: macos-latest
-            platform: darwin/universal
-            bundled_platforms: darwin-amd64,darwin-arm64
 
     steps:
       - name: Checkout
@@ -137,13 +133,6 @@ jobs:
           rm dist/freeduino-ide dist/README.md
           ls -la dist
 
-      - name: Package (macOS)
-        if: runner.os == 'macOS'
-        shell: bash
-        run: |
-          mkdir -p dist
-          ditto -c -k --keepParent build/bin/freeduino-ide.app dist/freeduino-ide-macos-universal.zip
-          ls -la dist
 
       - name: Upload artifacts
         uses: actions/upload-artifact@v4
