@@ -15,12 +15,13 @@ build/tmp-*/
 node_modules/
 frontend/dist/
 
-# --- Встраиваемый тулчейн (scripts/prepare-bundled.mjs) ---
-internal/toolchain/bundled/arduino-cli-*
-internal/toolchain/starter/libraries/
-internal/toolchain/starter/core-*.tar.gz
-internal/toolchain/indexes/*.json
-internal/toolchain/indexes/*.gz
+# --- Встраиваемый тулчейн ---
+# Бинарники arduino-cli, индексы, стартовые библиотеки и ядро для Windows и Linux
+# хранятся в репозитории, чтобы сборка не зависела от скачивания. Артефакты
+# для других платформ (например, macOS) в git не попадают.
+internal/toolchain/bundled/arduino-cli-darwin-*
+internal/toolchain/starter/core-darwin-*.tar.gz
+internal/toolchain/starter/core-*-arm64.tar.gz
 
 # --- Локальная упаковка релиза ---
 /dist/

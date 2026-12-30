@@ -15,9 +15,10 @@ import (
 
 // The bundled directory holds arduino-cli binaries for each target platform
 // (arduino-cli-<goos>-<goarch>[.exe]) and the starter directory holds a
-// pre-seeded set of libraries. Both are populated at build time by
-// scripts/prepare-bundled.mjs; the placeholder README files keep the embed
-// directives valid in a clean checkout.
+// pre-seeded set of libraries. They are committed to the repository for
+// Windows and Linux so builds do not depend on downloading anything; the
+// placeholder README files keep the embed directives valid in a clean
+// checkout. Use scripts/prepare-bundled.mjs to refresh the artifacts.
 //
 //go:embed all:bundled
 var bundledFS embed.FS
@@ -148,8 +149,74 @@ func extractTarGz(r io.Reader, destRoot string) error {
 				return err
 			}
 			_ = os.Chmod(dest, mode)
+		case tar.TypeSymlink:
+			// The Linux avr-gcc toolchain relies on symlinks (libcc1.so,
+			// liblto_plugin.so, ...). Skip absolute or escaping links and
+			// anything that already exists.
+			linkName := filepath.Clean(filepath.FromSlash(hdr.Linkname))
+			if filepath.IsAbs(linkName) || linkName == ".." || strings.HasPrefix(linkName, ".."+string(os.PathSeparator)) {
+				continue
+			}
+			if _, err := os.Lstat(dest); err == nil {
+				continue
+			}
+			if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil {
+				return err
+			}
+			// Ignore failures on platforms that cannot create symlinks
+			// without extra privileges (e.g. Windows).
+			_ = os.Symlink(linkName, dest)
+		case tar.TypeLink:
+			// Hard links (e.g. avr-g++ -> avr-c++) reference another
+			// file in the same archive by its path relative to root.
+			targetName := filepath.Clean(filepath.FromSlash(hdr.Linkname))
+			if targetName == "." || targetName == ".." || filepath.IsAbs(targetName) || strings.HasPrefix(targetName, ".."+string(os.PathSeparator)) {
+				continue
+			}
+			target := filepath.Join(root, targetName)
+			if target != root && !strings.HasPrefix(target, root+string(os.PathSeparator)) {
+				continue
+			}
+			if _, err := os.Lstat(dest); err == nil {
+				continue
+			}
+			if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil {
+				return err
+			}
+			if err := os.Link(target, dest); err != nil {
+				// Fall back to copying when hard links are unavailable.
+				if copyErr := copyFile(target, dest, hdr.FileInfo().Mode().Perm()); copyErr != nil {
+					continue
+				}
+			}
 		}
 	}
+	return nil
+}
+
+// copyFile copies src to dest with the given permissions. It is used as a
+// fallback for hard links on filesystems that do not support them.
+func copyFile(src, dest string, mode os.FileMode) error {
+	if mode == 0 {
+		mode = 0o644
+	}
+	in, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	out, err := os.OpenFile(dest, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, mode)
+	if err != nil {
+		return err
+	}
+	if _, err := io.Copy(out, in); err != nil {
+		out.Close()
+		return err
+	}
+	if err := out.Close(); err != nil {
+		return err
+	}
+	_ = os.Chmod(dest, mode)
 	return nil
 }
 

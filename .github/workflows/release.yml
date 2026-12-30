@@ -11,7 +11,6 @@ permissions:
 env:
   WAILS_VERSION: v2.17.2
   NODE_VERSION: '22'
-  ARDUINO_CLI_VERSION: '1.6.1'
 
 jobs:
   build:
@@ -67,12 +66,19 @@ jobs:
             choco install nsis -y --no-progress
           }
 
-      - name: Prepare bundled arduino-cli and starter libraries
+      - name: Verify bundled toolchain
         shell: bash
-        run: >-
-          node scripts/prepare-bundled.mjs
-          --platforms "${{ matrix.bundled_platforms }}"
-          --version "${ARDUINO_CLI_VERSION}"
+        env:
+          PLATFORM: ${{ matrix.bundled_platforms }}
+        run: |
+          EXT=""
+          if [ "$RUNNER_OS" = "Windows" ]; then EXT=".exe"; fi
+          test -f "internal/toolchain/bundled/arduino-cli-${PLATFORM}${EXT}"
+          test -f "internal/toolchain/starter/core-${PLATFORM}.tar.gz"
+          test -f internal/toolchain/indexes/package_index.json.gz
+          test -f internal/toolchain/indexes/library_index.json.gz
+          test -d internal/toolchain/starter/libraries
+          echo "Bundled toolchain for ${PLATFORM} is present in the repository"
 
       - name: Apply version from tag to wails.json
         shell: bash

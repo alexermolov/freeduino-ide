@@ -53,24 +53,32 @@ wails dev
 
 ## Сборка
 
+Артефакты встраиваемого тулчейна для Windows и Linux лежат в репозитории, поэтому
+сборка не требует сети и дополнительной подготовки:
+
 ```bash
-node scripts/prepare-bundled.mjs   # скачать arduino-cli, индексы, ядро и библиотеки
 wails build
 ```
 
-Скрипт `scripts/prepare-bundled.mjs` наполняет:
+В репозитории хранятся:
 
-- `internal/toolchain/bundled/` — бинарники `arduino-cli` для платформ;
+- `internal/toolchain/bundled/` — бинарники `arduino-cli` (`windows-amd64`,
+  `linux-amd64`);
 - `internal/toolchain/indexes/` — `package_index.json.gz` и
   `library_index.json.gz`;
 - `internal/toolchain/starter/libraries/` — стартовые библиотеки;
-- `internal/toolchain/starter/core-<goos>-<goarch>.tar.gz` — снапшот ядра
-  (по умолчанию `arduino:avr`) с тулчейном и `inventory.yaml` для текущей
-  платформы.
+- `internal/toolchain/starter/core-<goos>-<goarch>.tar.gz` — снапшоты ядра
+  (по умолчанию `arduino:avr`) с тулчейном и `inventory.yaml` для Windows и
+  Linux.
 
-Всё это встраивается в приложение при сборке. Индексы и ядро подготавливаются
-под текущую платформу (тулчейн платформозависим), поэтому в CI скрипт запускается
-на каждой платформе. Флаги: `--cores arduino:avr`, `--index-mirror URL`,
+Всё это встраивается в приложение при сборке (`go:embed`). Ядро и бинарник
+`arduino-cli` платформозависимы, поэтому для каждой платформы хранится свой
+снапшот.
+
+Обновить артефакты (версию `arduino-cli`, индексы, ядро, библиотеки) можно
+скриптом `scripts/prepare-bundled.mjs`, запустив его на нужной платформе
+(на Windows он перегенерирует Windows-артефакты, на Linux — Linux-артефакты).
+Флаги: `--platforms`, `--version`, `--cores arduino:avr`, `--index-mirror URL`,
 `--skip-cli`, `--skip-indexes`, `--skip-core`, `--skip-libs`.
 
 Готовый бинарник: `build/bin/freeduino-ide.exe` (Windows) или

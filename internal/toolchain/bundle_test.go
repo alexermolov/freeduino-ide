@@ -11,10 +11,11 @@ import (
 )
 
 type tarEntry struct {
-	name string
-	body string
-	mode int64
-	typ  byte
+	name     string
+	body     string
+	mode     int64
+	typ      byte
+	linkname string
 }
 
 func buildTarGz(t *testing.T, entries []tarEntry) []byte {
@@ -27,7 +28,7 @@ func buildTarGz(t *testing.T, entries []tarEntry) []byte {
 		if typ == 0 {
 			typ = tar.TypeReg
 		}
-		hdr := &tar.Header{Name: e.name, Mode: e.mode, Typeflag: typ}
+		hdr := &tar.Header{Name: e.name, Mode: e.mode, Typeflag: typ, Linkname: e.linkname}
 		if typ == tar.TypeReg {
 			hdr.Size = int64(len(e.body))
 		}
@@ -94,6 +95,40 @@ func TestExtractTarGz(t *testing.T) {
 	}
 	if got, _ := os.ReadFile(filepath.Join(dest, "packages", "c.txt")); string(got) != "new" {
 		t.Fatalf("new file missing: %q", got)
+	}
+}
+
+func TestExtractTarGzLinks(t *testing.T) {
+	archive := buildTarGz(t, []tarEntry{
+		{name: "packages/", typ: tar.TypeDir, mode: 0o755},
+		{name: "packages/avr-c++", body: "binary", mode: 0o755},
+		{name: "packages/avr-g++", typ: tar.TypeLink, linkname: "packages/avr-c++", mode: 0o755},
+		{name: "packages/libcc1.so.0.0.0", body: "lib", mode: 0o755},
+		{name: "packages/libcc1.so.0", typ: tar.TypeSymlink, linkname: "libcc1.so.0.0.0", mode: 0o777},
+		{name: "packages/escape", typ: tar.TypeSymlink, linkname: "../../outside", mode: 0o777},
+	})
+
+	dest := t.TempDir()
+	if err := extractTarGz(bytes.NewReader(archive), dest); err != nil {
+		t.Fatalf("extractTarGz: %v", err)
+	}
+
+	// Hard links work on every platform.
+	if info, err := os.Stat(filepath.Join(dest, "packages", "avr-g++")); err != nil || info.Size() != int64(len("binary")) {
+		t.Fatalf("hard link missing or wrong: %v", err)
+	}
+
+	if runtime.GOOS != "windows" {
+		link := filepath.Join(dest, "packages", "libcc1.so.0")
+		if target, err := os.Readlink(link); err != nil || target != "libcc1.so.0.0.0" {
+			t.Fatalf("symlink = %q, %v; want libcc1.so.0.0.0", target, err)
+		}
+		if info, err := os.Stat(link); err != nil || info.Size() != int64(len("lib")) {
+			t.Fatalf("symlink does not resolve to file: %v", err)
+		}
+		if _, err := os.Lstat(filepath.Join(dest, "packages", "escape")); err == nil {
+			t.Fatal("escaping symlink was created")
+		}
 	}
 }
 
