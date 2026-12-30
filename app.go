@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	goruntime "runtime"
+	"sort"
 	"sync"
 	"time"
 
@@ -25,7 +26,16 @@ type App struct {
 
 	buildMu     sync.Mutex
 	buildCancel context.CancelFunc
+
+	deviceWatchMu sync.Mutex
+	deviceWatch   bool
 }
+
+// devicePollInterval controls how often the device watcher scans for newly
+// connected or disconnected serial ports. Listing serial port names is cheap
+// enough for a short interval; arduino-cli is only queried when the set of
+// ports actually changes.
+const devicePollInterval = 2 * time.Second
 
 // NewApp creates a new App.
 func NewApp() *App {
@@ -48,11 +58,111 @@ func (a *App) startup(ctx context.Context) {
 			println("ensure indexes:", err.Error())
 		}
 	}()
+
+	a.startDeviceWatcher(ctx)
 }
 
 func (a *App) shutdown(ctx context.Context) {
 	_ = a.serial.Close()
 	a.CancelBuild()
+}
+
+// ---------------------------------------------------------------------------
+// Device watcher
+// ---------------------------------------------------------------------------
+
+// startDeviceWatcher launches a background loop that polls the OS serial port
+// list and notifies the frontend whenever devices are plugged in or removed.
+func (a *App) startDeviceWatcher(ctx context.Context) {
+	a.deviceWatchMu.Lock()
+	if a.deviceWatch {
+		a.deviceWatchMu.Unlock()
+		return
+	}
+	a.deviceWatch = true
+	a.deviceWatchMu.Unlock()
+	go a.watchDevices(ctx)
+}
+
+func (a *App) watchDevices(ctx context.Context) {
+	last, err := a.serial.ListPorts()
+	if err != nil {
+		last = nil
+	}
+	last = sortedPorts(last)
+
+	ticker := time.NewTicker(devicePollInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+		cur, err := a.serial.ListPorts()
+		if err != nil {
+			continue
+		}
+		cur = sortedPorts(cur)
+		if samePorts(last, cur) {
+			continue
+		}
+		last = cur
+
+		ev := DevicesEvent{SerialPorts: cur}
+		// arduino-cli can take a moment to classify a freshly attached board, so
+		// retry briefly when the new port is not reported yet.
+		for attempt := 0; attempt < 3; attempt++ {
+			ports, listErr := a.tc.ListPorts(ctx)
+			if listErr == nil {
+				ev.Ports = ports
+				ev.PortsValid = true
+				if coversPorts(ports, cur) {
+					break
+				}
+			}
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(500 * time.Millisecond):
+			}
+		}
+		wailsruntime.EventsEmit(a.ctx, "devices:changed", ev)
+	}
+}
+
+func sortedPorts(ports []string) []string {
+	out := append([]string(nil), ports...)
+	sort.Strings(out)
+	return out
+}
+
+func samePorts(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func coversPorts(ports []toolchain.Port, serialPorts []string) bool {
+	if len(serialPorts) == 0 {
+		return true
+	}
+	have := make(map[string]struct{}, len(ports))
+	for _, p := range ports {
+		have[p.Address] = struct{}{}
+	}
+	for _, s := range serialPorts {
+		if _, ok := have[s]; !ok {
+			return false
+		}
+	}
+	return true
 }
 
 // ---------------------------------------------------------------------------

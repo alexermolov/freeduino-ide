@@ -33,6 +33,9 @@ export default function App() {
     const offSetup = EventsOn('setup:progress', (msg: any) => {
       useStore.setState((s) => ({ setupProgress: [...s.setupProgress, String(msg ?? '')] }))
     })
+    const offDevices = EventsOn('devices:changed', (ev: any) => {
+      useStore.getState().applyDevicesChanged(ev ?? {})
+    })
 
     const onKey = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
@@ -48,6 +51,7 @@ export default function App() {
         if (typeof offSerial === 'function') offSerial()
         if (typeof offSerialState === 'function') offSerialState()
         if (typeof offSetup === 'function') offSetup()
+        if (typeof offDevices === 'function') offDevices()
       } catch {
         /* ignore */
       }

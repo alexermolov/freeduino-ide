@@ -21,6 +21,12 @@ export interface ConsoleLine {
 export type SidebarView = 'explorer' | 'boards' | 'libraries' | 'debug'
 export type BottomTab = 'output' | 'serial'
 
+export interface DevicesChangedPayload {
+  ports?: toolchain.Port[]
+  serialPorts?: string[]
+  portsValid?: boolean
+}
+
 let consoleSeq = 0
 function line(stream: ConsoleStream, text: string): ConsoleLine {
   return { id: ++consoleSeq, stream, text }
@@ -113,6 +119,7 @@ interface State {
   runToolchainAction: (fn: () => Promise<main.BuildResult>, label: string) => Promise<void>
 
   refreshSerialPorts: () => Promise<void>
+  applyDevicesChanged: (ev: DevicesChangedPayload) => void
   setSerialPort: (port: string) => void
   setSerialBaud: (baud: number) => void
   serialConnect: () => Promise<void>
@@ -637,6 +644,26 @@ export const useStore = create<State>((set, get) => ({
     } catch {
       /* ignore */
     }
+  },
+
+  applyDevicesChanged: (ev) => {
+    const serialPorts = Array.isArray(ev?.serialPorts)
+      ? ev.serialPorts.map((p) => String(p))
+      : []
+    const ports = ev?.portsValid && Array.isArray(ev.ports) ? ev.ports : null
+    set((state) => {
+      const next: Partial<State> = { serialPorts }
+      if (!state.serialPort || !serialPorts.includes(state.serialPort)) {
+        next.serialPort = serialPorts[0] ?? ''
+      }
+      if (ports) {
+        next.ports = ports
+        if (!state.port || !ports.some((p) => p.address === state.port)) {
+          next.port = ports[0]?.address ?? ''
+        }
+      }
+      return next
+    })
   },
 
   setSerialPort: (port) => set({ serialPort: port }),

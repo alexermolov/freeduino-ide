@@ -1,5 +1,7 @@
 package main
 
+import "freeduino-ide/internal/toolchain"
+
 // SetupStatus describes the state of the arduino-cli toolchain.
 type SetupStatus struct {
 	Ready        bool   `json:"ready"`
@@ -51,6 +53,16 @@ type SerialState struct {
 	Open bool   `json:"open"`
 	Port string `json:"port,omitempty"`
 	Baud int    `json:"baud,omitempty"`
+}
+
+// DevicesEvent is emitted when the set of connected USB/serial devices changes.
+// PortsValid reports whether Ports could be fetched from arduino-cli; when it is
+// false the frontend should keep its previous board-port list and only update
+// SerialPorts.
+type DevicesEvent struct {
+	Ports       []toolchain.Port `json:"ports"`
+	SerialPorts []string         `json:"serialPorts"`
+	PortsValid  bool             `json:"portsValid"`
 }
 
 // DebugInfo describes debugger availability.
