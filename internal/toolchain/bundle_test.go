@@ -10,9 +10,11 @@ func newTestManager(t *testing.T) *Manager {
 	t.Helper()
 	base := t.TempDir()
 	return &Manager{
-		baseDir: base,
-		binDir:  filepath.Join(base, "bin"),
-		userDir: filepath.Join(base, "arduino", "user"),
+		baseDir:     base,
+		binDir:      filepath.Join(base, "bin"),
+		dataDir:     filepath.Join(base, "arduino"),
+		downloadDir: filepath.Join(base, "arduino", "downloads"),
+		userDir:     filepath.Join(base, "arduino", "user"),
 	}
 }
 

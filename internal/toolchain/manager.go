@@ -42,6 +42,8 @@ type Manager struct {
 
 	compMu    sync.Mutex
 	compCache *CompletionIndex
+
+	indexMu sync.Mutex
 }
 
 // NewManager creates a Manager with directories resolved from the user config.
@@ -268,6 +270,7 @@ func decodeJSON(out string, dest interface{}) error {
 // ---------------------------------------------------------------------------
 
 func (m *Manager) ListBoards(ctx context.Context) ([]Board, error) {
+	_ = m.EnsureIndexes(ctx)
 	var raw struct {
 		Boards []struct {
 			Name string `json:"name"`
@@ -297,6 +300,7 @@ type rawDetectedPort struct {
 }
 
 func (m *Manager) ListPorts(ctx context.Context) ([]Port, error) {
+	_ = m.EnsureIndexes(ctx)
 	var raw struct {
 		DetectedPorts []rawDetectedPort `json:"detected_ports"`
 		Ports         []rawDetectedPort `json:"ports"`
@@ -369,6 +373,7 @@ func (m *Manager) ListCores(ctx context.Context) ([]Core, error) {
 }
 
 func (m *Manager) SearchCores(ctx context.Context, query string) ([]Core, error) {
+	_ = m.EnsureIndexes(ctx)
 	out, err := m.Run(ctx, nil, "core", "search", query, "--format", "json")
 	if err != nil {
 		return nil, fmt.Errorf("%w: %s", err, strings.TrimSpace(out))
@@ -405,6 +410,7 @@ func (m *Manager) ListLibraries(ctx context.Context) ([]Library, error) {
 }
 
 func (m *Manager) SearchLibraries(ctx context.Context, query string) ([]Library, error) {
+	_ = m.EnsureIndexes(ctx)
 	var raw struct {
 		Libraries []struct {
 			Name   string `json:"name"`

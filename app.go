@@ -41,6 +41,13 @@ func (a *App) startup(ctx context.Context) {
 	if err := a.tc.SeedStarterLibraries(); err != nil {
 		println("seed starter libraries:", err.Error())
 	}
+	// Pre-fetch the package and library indexes in the background so boards
+	// and libraries become available without requiring a manual update.
+	go func() {
+		if err := a.tc.EnsureIndexes(ctx); err != nil {
+			println("ensure indexes:", err.Error())
+		}
+	}()
 }
 
 func (a *App) shutdown(ctx context.Context) {
@@ -130,7 +137,17 @@ func (a *App) ListProgrammers() ([]toolchain.Programmer, error) {
 }
 
 func (a *App) UpdateCoreIndex() (BuildResult, error) {
-	return a.runCommand(a.ctx, "core", "update-index")
+	emit := func(stream, text string) {
+		wailsruntime.EventsEmit(a.ctx, "build:output", BuildEvent{Stream: stream, Text: text})
+	}
+	out, err := a.tc.UpdateIndexes(a.ctx, emit)
+	if err == nil {
+		return BuildResult{Success: true, Output: out}, nil
+	}
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return BuildResult{Success: false, Output: out}, nil
+	}
+	return BuildResult{Success: false, Output: out}, err
 }
 
 func (a *App) InstallCore(id string) (BuildResult, error) {
@@ -156,6 +173,8 @@ func (a *App) UninstallLibrary(name string) (BuildResult, error) {
 // installCommand runs a core/library management command and refreshes the
 // completion index since installed headers may have changed.
 func (a *App) installCommand(args ...string) (BuildResult, error) {
+	// Make sure the indexes are present so core/library installs resolve URLs.
+	_ = a.tc.EnsureIndexes(a.ctx)
 	res, err := a.runCommand(a.ctx, args...)
 	a.tc.InvalidateCompletions()
 	return res, err
