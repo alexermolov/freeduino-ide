@@ -37,9 +37,17 @@ export function getCompletionIndex(): CompletionIndex {
   return index
 }
 
-// resolveMember returns the members of the class/namespace referenced by
+// resolveMembers returns the members of the class/namespace referenced by
 // `target` (resolving known global object instances to their class).
 export function resolveMembers(target: string, idx: CompletionIndex = index): CompletionSymbol[] {
   const cls = idx.instances[target]
   return (cls && idx.members[cls]) || idx.members[target] || []
+}
+
+// findSymbolsByLabel returns every indexed symbol with the given label.
+export function findSymbolsByLabel(
+  label: string,
+  idx: CompletionIndex = index,
+): CompletionSymbol[] {
+  return idx.symbols.filter((s) => s.label === label)
 }

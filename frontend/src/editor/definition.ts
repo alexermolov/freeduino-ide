@@ -1,6 +1,7 @@
 import { EditorState, Extension } from '@codemirror/state'
 import { EditorView, keymap } from '@codemirror/view'
-import { CompletionSymbol, getCompletionIndex, resolveMembers } from './symbols'
+import { IDENT_CHAR_RE, IDENT_RE, accessTargetBefore, escapeRegExp } from './cpp'
+import { CompletionSymbol, findSymbolsByLabel, getCompletionIndex, resolveMembers } from './symbols'
 
 export interface DefinitionTarget {
   file?: string
@@ -20,14 +21,12 @@ function identifierAt(state: EditorState, pos: number): WordRange | null {
   const offset = pos - line.from
   let s = offset
   let e = offset
-  while (s > 0 && /[A-Za-z0-9_]/.test(text[s - 1])) s--
-  while (e < text.length && /[A-Za-z0-9_]/.test(text[e])) e++
+  while (s > 0 && IDENT_CHAR_RE.test(text[s - 1])) s--
+  while (e < text.length && IDENT_CHAR_RE.test(text[e])) e++
   if (e === s) return null
   if (/[0-9]/.test(text[s])) return null
   return { word: text.slice(s, e), from: line.from + s, to: line.from + e }
 }
-
-const ACCESS_RE = /([A-Za-z_]\w*)\s*(?:\.|->|::)\s*$/
 
 // resolveDefinition resolves the identifier at `pos` to its definition in the
 // library/core index, falling back to a declaration in the current document.
@@ -35,15 +34,14 @@ export function resolveDefinition(state: EditorState, pos: number): DefinitionTa
   const id = identifierAt(state, pos)
   if (!id) return null
   const idx = getCompletionIndex()
-  const before = state.sliceDoc(Math.max(0, id.from - 300), id.from)
-  const access = ACCESS_RE.exec(before)
+  const accessTarget = accessTargetBefore(state, id.from)
 
   let candidates: CompletionSymbol[] = []
-  if (access) {
-    candidates = resolveMembers(access[1], idx).filter((m) => m.label === id.word)
+  if (accessTarget) {
+    candidates = resolveMembers(accessTarget, idx).filter((m) => m.label === id.word)
   }
   if (!candidates.length) {
-    candidates = idx.symbols.filter((s) => s.label === id.word)
+    candidates = findSymbolsByLabel(id.word, idx)
   }
   const located = candidates.find((c) => c.file && c.line)
   if (located) {
@@ -80,8 +78,8 @@ function lastTokenInfo(s: string): { tok: string; start: number } | null {
     return { tok: '->', start: end - 2 }
   }
   let start = end
-  if (/[A-Za-z0-9_]/.test(s[end - 1])) {
-    while (start > 0 && /[A-Za-z0-9_]/.test(s[start - 1])) start--
+  if (IDENT_CHAR_RE.test(s[end - 1])) {
+    while (start > 0 && IDENT_CHAR_RE.test(s[start - 1])) start--
   } else if (s[end - 1] === ':') {
     start = end - 1
     if (start > 0 && s[start - 1] === ':') start--
@@ -90,8 +88,6 @@ function lastTokenInfo(s: string): { tok: string; start: number } | null {
   }
   return { tok: s.slice(start, end), start }
 }
-
-const IDENT_RE = /^[A-Za-z_]\w*$/
 
 // isLocalDeclaration decides whether the identifier `word` occurring at `off`
 // is a declaration/definition rather than a use (a call, a member access, etc.).
@@ -144,7 +140,7 @@ function isLocalDeclaration(text: string, off: number, word: string): boolean {
 // `word`, ignoring the occurrence at cursorPos (which is likely a usage).
 function findLocalDefinition(state: EditorState, word: string, cursorPos: number): number | null {
   const text = state.doc.toString()
-  const esc = word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  const esc = escapeRegExp(word)
   const re = new RegExp(`\\b${esc}\\b`, 'g')
   let m: RegExpExecArray | null
   while ((m = re.exec(text))) {

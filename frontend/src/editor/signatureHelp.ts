@@ -1,6 +1,7 @@
 import { EditorState, Extension, StateField } from '@codemirror/state'
 import { Tooltip, TooltipView, showTooltip } from '@codemirror/view'
-import { CompletionSymbol, getCompletionIndex, resolveMembers } from './symbols'
+import { matchAccessTarget } from './cpp'
+import { CompletionSymbol, findSymbolsByLabel, getCompletionIndex, resolveMembers } from './symbols'
 
 export interface SignatureInfo {
   label: string
@@ -101,7 +102,6 @@ function scanFrames(text: string): ScanResult {
   return { stack, suppressed }
 }
 
-const ACCESS_RE = /([A-Za-z_]\w*)\s*(?:\.|->|::)\s*$/
 const CALLEE_RE = /([A-Za-z_]\w*)\s*$/
 
 // computeSignature inspects the text before `pos` and, when the cursor is
@@ -126,8 +126,7 @@ export function computeSignature(state: EditorState, pos: number): SigState | nu
   if (!nameMatch) return null
   const callee = nameMatch[1]
   const beforeName = head.slice(0, nameMatch.index)
-  const accessMatch = ACCESS_RE.exec(beforeName)
-  const accessTarget = accessMatch ? accessMatch[1] : null
+  const accessTarget = matchAccessTarget(beforeName)
 
   const idx = getCompletionIndex()
   let candidates: CompletionSymbol[]
@@ -136,7 +135,7 @@ export function computeSignature(state: EditorState, pos: number): SigState | nu
       (m) => m.label === callee && (m.kind === 'method' || m.kind === 'function'),
     )
   } else {
-    candidates = idx.symbols.filter((s) => s.label === callee && s.kind === 'function')
+    candidates = findSymbolsByLabel(callee, idx).filter((s) => s.kind === 'function')
     const ctors = (idx.members[callee] || []).filter(
       (m) => m.label === callee && m.kind === 'method',
     )

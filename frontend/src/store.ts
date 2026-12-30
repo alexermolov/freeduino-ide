@@ -1,6 +1,6 @@
 import { create } from 'zustand'
 import * as API from './api'
-import { setCompletionIndex } from './symbols'
+import { setCompletionIndex } from './editor/symbols'
 import type { main, toolchain } from '../wailsjs/go/models'
 
 export interface Tab {

@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react'
-import { Download, Search, Trash2 } from 'lucide-react'
+import { Download, Trash2 } from 'lucide-react'
 import * as API from '../api'
 import { useStore } from '../store'
+import SearchRow from './SearchRow'
 
 export default function LibrariesPanel() {
   const libraries = useStore((s) => s.libraries)
@@ -38,20 +39,12 @@ export default function LibrariesPanel() {
       <div className="panel-header">
         <span>Library Manager</span>
       </div>
-      <div className="search-row">
-        <Search size={14} />
-        <input
-          placeholder="Search libraries..."
-          value={query}
-          onChange={(e) => setQuery(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter') doSearch()
-          }}
-        />
-        <button className="btn small" onClick={doSearch}>
-          Find
-        </button>
-      </div>
+      <SearchRow
+        value={query}
+        placeholder="Search libraries..."
+        onChange={setQuery}
+        onSearch={doSearch}
+      />
       <div className="list">
         {libraries.length === 0 && <div className="empty-note">No libraries found.</div>}
         {libraries.map((l) => (

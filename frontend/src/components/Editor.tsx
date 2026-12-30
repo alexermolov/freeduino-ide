@@ -4,9 +4,9 @@ import { EditorView } from '@codemirror/view'
 import { EditorState, Extension } from '@codemirror/state'
 import { cpp } from '@codemirror/lang-cpp'
 import { oneDark } from '@codemirror/theme-one-dark'
-import { arduinoCompletions } from '../completion'
-import { signatureHelp } from '../signatureHelp'
-import { DefinitionTarget, goToDefinitionExtension } from '../definition'
+import { arduinoCompletions } from '../editor/completion'
+import { signatureHelp } from '../editor/signatureHelp'
+import { DefinitionTarget, goToDefinitionExtension } from '../editor/definition'
 
 export interface EditorJump {
   line: number

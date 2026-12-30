@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react'
-import { Download, RefreshCw, Search, Trash2 } from 'lucide-react'
+import { Download, RefreshCw, Trash2 } from 'lucide-react'
 import * as API from '../api'
 import { useStore } from '../store'
+import SearchRow from './SearchRow'
 
 export default function BoardsPanel() {
   const cores = useStore((s) => s.cores)
@@ -49,20 +50,12 @@ export default function BoardsPanel() {
           <RefreshCw size={15} />
         </button>
       </div>
-      <div className="search-row">
-        <Search size={14} />
-        <input
-          placeholder="Search cores..."
-          value={query}
-          onChange={(e) => setQuery(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter') doSearch()
-          }}
-        />
-        <button className="btn small" onClick={doSearch}>
-          Find
-        </button>
-      </div>
+      <SearchRow
+        value={query}
+        placeholder="Search cores..."
+        onChange={setQuery}
+        onSearch={doSearch}
+      />
       <div className="list">
         {cores.length === 0 && <div className="empty-note">No cores found.</div>}
         {cores.map((c) => (
