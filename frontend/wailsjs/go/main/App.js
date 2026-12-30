@@ -106,6 +106,10 @@ export function SearchLibraries(arg1) {
   return window['go']['main']['App']['SearchLibraries'](arg1);
 }
 
+export function SelectToolchainBinary() {
+  return window['go']['main']['App']['SelectToolchainBinary']();
+}
+
 export function SerialClose() {
   return window['go']['main']['App']['SerialClose']();
 }

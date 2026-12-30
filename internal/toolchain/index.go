@@ -2,7 +2,9 @@ package toolchain
 
 import (
 	"bytes"
+	"compress/gzip"
 	"context"
+	"embed"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -27,15 +29,53 @@ const (
 	officialPackageIndexURL = "https://downloads.arduino.cc/packages/package_index.tar.bz2"
 
 	indexMirrorEnv = "FREEDUINO_INDEX_MIRROR"
+	offlineEnv     = "FREEDUINO_OFFLINE"
 
 	indexPackageFileName = "package_index.json"
 	indexLibraryFileName = "library_index.json"
 	indexSourceFileName  = "freeduino-index-source"
 
 	officialSource = "official"
+	bundledSource  = "bundled"
 
 	maxIndexSize = 256 << 20 // 256 MiB safety cap
 )
+
+// bundledIndexFS holds package_index.json and library_index.json (raw or
+// gzip-compressed) prepared at build time by scripts/prepare-bundled.mjs. The
+// placeholder README keeps the embed directive valid in a clean checkout.
+//
+//go:embed all:indexes
+var bundledIndexFS embed.FS
+
+// readBundledIndex returns the embedded index contents for name. Tests override
+// this to supply fake indexes.
+var readBundledIndex = readBundledIndexDefault
+
+func readBundledIndexDefault(name string) ([]byte, error) {
+	if data, err := bundledIndexFS.ReadFile("indexes/" + name + ".gz"); err == nil {
+		zr, err := gzip.NewReader(bytes.NewReader(data))
+		if err != nil {
+			return nil, fmt.Errorf("bundled index %s: %w", name, err)
+		}
+		defer zr.Close()
+		return io.ReadAll(zr)
+	}
+	if data, err := bundledIndexFS.ReadFile("indexes/" + name); err == nil {
+		return data, nil
+	}
+	return nil, fmt.Errorf("bundled index %s is not embedded (run scripts/prepare-bundled.mjs)", name)
+}
+
+// IsOffline reports whether network access is disabled through the
+// FREEDUINO_OFFLINE environment variable.
+func IsOffline() bool {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv(offlineEnv))) {
+	case "1", "true", "yes", "on":
+		return true
+	}
+	return false
+}
 
 // probeOfficialIndex reports whether the official Arduino index host is
 // reachable from this network. Tests override this to avoid network access.
@@ -107,7 +147,7 @@ func (m *Manager) indexesCurrent() bool {
 		return false
 	}
 	source := m.readIndexSource()
-	if source == officialSource {
+	if source == officialSource || source == bundledSource {
 		return true
 	}
 	if base, ok := indexMirrorBase(); ok && source == mirrorSourceMarker(base) {
@@ -116,11 +156,16 @@ func (m *Manager) indexesCurrent() bool {
 	return false
 }
 
-// EnsureIndexes makes sure the local package and library index files exist so
-// that arduino-cli can list boards and libraries without hitting the blocked
-// official host. It is cheap when the indexes are already in place and only
-// downloads them from the mirror when they are missing or stale.
-func (m *Manager) EnsureIndexes(ctx context.Context) error {
+// EnsureIndexes makes sure local package and library index files exist by
+// seeding them from the copies embedded in the build. It never touches the
+// network; use UpdateIndexes for an explicit refresh.
+func (m *Manager) EnsureIndexes(_ context.Context) error {
+	return m.SeedBundledIndexes()
+}
+
+// SeedBundledIndexes copies the embedded indexes into the data directory when
+// no valid indexes are present yet. It performs no network access.
+func (m *Manager) SeedBundledIndexes() error {
 	if m.dataDir == "" {
 		return nil
 	}
@@ -132,8 +177,22 @@ func (m *Manager) EnsureIndexes(ctx context.Context) error {
 	if m.indexesCurrent() {
 		return nil
 	}
-	_, err := m.updateIndexes(ctx, nil)
-	return err
+	// Read all indexes first so a missing embedded file doesn't leave the data
+	// directory half-populated.
+	contents := make(map[string][]byte, 2)
+	for _, name := range []string{indexPackageFileName, indexLibraryFileName} {
+		data, err := readBundledIndex(name)
+		if err != nil {
+			return err
+		}
+		contents[name] = data
+	}
+	for name, data := range contents {
+		if err := writeFileAtomic(m.indexFilePath(name), data); err != nil {
+			return err
+		}
+	}
+	return m.writeIndexSource(bundledSource)
 }
 
 // UpdateIndexes refreshes the package and library indexes. It prefers the
@@ -151,6 +210,9 @@ func (m *Manager) UpdateIndexes(ctx context.Context, emit EmitFunc) (string, err
 
 // updateIndexes must be called with m.indexMu held.
 func (m *Manager) updateIndexes(ctx context.Context, emit EmitFunc) (string, error) {
+	if IsOffline() {
+		return "", errors.New("offline mode is enabled (" + offlineEnv + "); index updates are disabled")
+	}
 	var out bytes.Buffer
 	logLine := func(format string, args ...interface{}) {
 		text := fmt.Sprintf(format, args...)

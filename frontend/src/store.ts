@@ -207,7 +207,7 @@ export const useStore = create<State>((set, get) => ({
   installToolchain: async () => {
     set({ installing: true, setupProgress: [], errorMessage: null })
     try {
-      const setup = await API.EnsureToolchain()
+      const setup = await API.SelectToolchainBinary()
       set({ setup, installing: false })
       if (setup.ready) {
         await Promise.all([

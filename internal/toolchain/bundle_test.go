@@ -1,10 +1,130 @@
 package toolchain
 
 import (
+	"archive/tar"
+	"bytes"
+	"compress/gzip"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 )
+
+type tarEntry struct {
+	name string
+	body string
+	mode int64
+	typ  byte
+}
+
+func buildTarGz(t *testing.T, entries []tarEntry) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	gz := gzip.NewWriter(&buf)
+	tw := tar.NewWriter(gz)
+	for _, e := range entries {
+		typ := e.typ
+		if typ == 0 {
+			typ = tar.TypeReg
+		}
+		hdr := &tar.Header{Name: e.name, Mode: e.mode, Typeflag: typ}
+		if typ == tar.TypeReg {
+			hdr.Size = int64(len(e.body))
+		}
+		if err := tw.WriteHeader(hdr); err != nil {
+			t.Fatal(err)
+		}
+		if typ == tar.TypeReg {
+			if _, err := tw.Write([]byte(e.body)); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if err := tw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := gz.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+func TestExtractTarGz(t *testing.T) {
+	archive := buildTarGz(t, []tarEntry{
+		{name: "packages/", typ: tar.TypeDir, mode: 0o755},
+		{name: "packages/a.txt", body: "hello", mode: 0o644},
+		{name: "packages/tool", body: "#!/bin/sh\necho hi\n", mode: 0o755},
+		{name: "../evil.txt", body: "bad", mode: 0o644},
+	})
+
+	dest := t.TempDir()
+	if err := extractTarGz(bytes.NewReader(archive), dest); err != nil {
+		t.Fatalf("extractTarGz: %v", err)
+	}
+	got, err := os.ReadFile(filepath.Join(dest, "packages", "a.txt"))
+	if err != nil || string(got) != "hello" {
+		t.Fatalf("a.txt = %q, %v; want hello", got, err)
+	}
+	if _, err := os.Stat(filepath.Join(dest, "..", "evil.txt")); err == nil {
+		t.Fatal("path traversal entry was extracted")
+	}
+	if runtime.GOOS != "windows" {
+		info, err := os.Stat(filepath.Join(dest, "packages", "tool"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if info.Mode().Perm()&0o111 == 0 {
+			t.Fatalf("executable bit lost: mode %v", info.Mode())
+		}
+	}
+
+	// Existing files must not be overwritten.
+	if err := os.WriteFile(filepath.Join(dest, "packages", "b.txt"), []byte("keep"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	archive2 := buildTarGz(t, []tarEntry{
+		{name: "packages/b.txt", body: "replace", mode: 0o644},
+		{name: "packages/c.txt", body: "new", mode: 0o644},
+	})
+	if err := extractTarGz(bytes.NewReader(archive2), dest); err != nil {
+		t.Fatalf("second extractTarGz: %v", err)
+	}
+	if got, _ := os.ReadFile(filepath.Join(dest, "packages", "b.txt")); string(got) != "keep" {
+		t.Fatalf("existing file overwritten: %q", got)
+	}
+	if got, _ := os.ReadFile(filepath.Join(dest, "packages", "c.txt")); string(got) != "new" {
+		t.Fatalf("new file missing: %q", got)
+	}
+}
+
+func TestSeedStarterCore(t *testing.T) {
+	if _, err := starterFS.ReadFile(starterCoreArchiveName()); err != nil {
+		t.Skip("no bundled core embedded in this build")
+	}
+
+	m := newTestManager(t)
+	// Pre-existing inventory must be preserved.
+	if err := os.MkdirAll(m.dataDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	inv := filepath.Join(m.dataDir, "inventory.yaml")
+	if err := os.WriteFile(inv, []byte("user-owned"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := m.SeedStarterCore(); err != nil {
+		t.Fatalf("SeedStarterCore: %v", err)
+	}
+	if !fileExists(filepath.Join(m.baseDir, starterCoreMarkerName)) {
+		t.Fatal("core marker file was not written")
+	}
+	if got, _ := os.ReadFile(inv); string(got) != "user-owned" {
+		t.Fatalf("pre-existing inventory overwritten: %q", got)
+	}
+	if _, err := os.Stat(filepath.Join(m.dataDir, "packages")); err != nil {
+		t.Fatalf("bundled core packages were not extracted: %v", err)
+	}
+}
 
 func newTestManager(t *testing.T) *Manager {
 	t.Helper()

@@ -1,11 +1,16 @@
 package toolchain
 
 import (
+	"archive/tar"
+	"bytes"
+	"compress/gzip"
 	"embed"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 )
 
 // The bundled directory holds arduino-cli binaries for each target platform
@@ -53,7 +58,100 @@ func (m *Manager) installBundledBinary() (string, bool) {
 	return dest, true
 }
 
-const starterMarkerName = "starter-libraries.seeded"
+const (
+	starterMarkerName     = "starter-libraries.seeded"
+	starterCoreMarkerName = "starter-core.seeded"
+)
+
+func starterCoreArchiveName() string {
+	return "starter/core-" + runtime.GOOS + "-" + runtime.GOARCH + ".tar.gz"
+}
+
+// SeedStarterCore extracts the bundled core snapshot (packages/ plus
+// inventory.yaml produced by `arduino-cli core install` at build time) into
+// the data directory. Existing files are left untouched and seeding happens
+// only once per installation.
+func (m *Manager) SeedStarterCore() error {
+	marker := filepath.Join(m.baseDir, starterCoreMarkerName)
+	if fileExists(marker) {
+		return nil
+	}
+	data, err := starterFS.ReadFile(starterCoreArchiveName())
+	if err != nil {
+		// No bundled core in this build.
+		return nil
+	}
+	if err := os.MkdirAll(m.dataDir, 0o755); err != nil {
+		return err
+	}
+	if err := extractTarGz(bytes.NewReader(data), m.dataDir); err != nil {
+		return err
+	}
+	if err := os.MkdirAll(m.baseDir, 0o755); err != nil {
+		return err
+	}
+	return os.WriteFile(marker, []byte("1\n"), 0o644)
+}
+
+// extractTarGz unpacks a tar.gz stream into destRoot without allowing paths to
+// escape it. Files that already exist in destRoot are skipped so a user's
+// installed versions are never clobbered.
+func extractTarGz(r io.Reader, destRoot string) error {
+	gz, err := gzip.NewReader(r)
+	if err != nil {
+		return err
+	}
+	defer gz.Close()
+	tr := tar.NewReader(gz)
+	root := filepath.Clean(destRoot)
+	for {
+		hdr, err := tr.Next()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return err
+		}
+		name := filepath.Clean(filepath.FromSlash(hdr.Name))
+		if name == "." || name == "" || filepath.IsAbs(name) || name == ".." || strings.HasPrefix(name, ".."+string(os.PathSeparator)) {
+			continue
+		}
+		dest := filepath.Join(root, name)
+		if dest != root && !strings.HasPrefix(dest, root+string(os.PathSeparator)) {
+			continue
+		}
+		switch hdr.Typeflag {
+		case tar.TypeDir:
+			if err := os.MkdirAll(dest, 0o755); err != nil {
+				return err
+			}
+		case tar.TypeReg:
+			if info, err := os.Stat(dest); err == nil && info.Mode().IsRegular() {
+				continue
+			}
+			if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil {
+				return err
+			}
+			mode := hdr.FileInfo().Mode().Perm()
+			if mode == 0 {
+				mode = 0o644
+			}
+			f, err := os.OpenFile(dest, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, mode)
+			if err != nil {
+				return err
+			}
+			if _, err := io.Copy(f, tr); err != nil {
+				f.Close()
+				return err
+			}
+			if err := f.Close(); err != nil {
+				return err
+			}
+			_ = os.Chmod(dest, mode)
+		}
+	}
+	return nil
+}
 
 // SeedStarterLibraries copies the bundled starter libraries into the isolated
 // user library directory. Libraries that already exist in the user directory

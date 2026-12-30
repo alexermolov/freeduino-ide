@@ -2,6 +2,7 @@ package toolchain
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -31,10 +32,112 @@ func TestIndexMirrorBase(t *testing.T) {
 	}
 }
 
-func TestEnsureIndexesFromMirror(t *testing.T) {
+func TestIsOffline(t *testing.T) {
+	t.Setenv(offlineEnv, "")
+	if IsOffline() {
+		t.Fatal("offline mode must be off by default")
+	}
+	for _, v := range []string{"1", "true", "YES", " on "} {
+		t.Setenv(offlineEnv, v)
+		if !IsOffline() {
+			t.Fatalf("IsOffline() = false for %q", v)
+		}
+	}
+	t.Setenv(offlineEnv, "0")
+	if IsOffline() {
+		t.Fatal("IsOffline() = true for 0")
+	}
+}
+
+func stubBundledIndexes(t *testing.T) {
+	t.Helper()
+	oldRead := readBundledIndex
+	readBundledIndex = func(name string) ([]byte, error) {
+		switch name {
+		case indexPackageFileName:
+			return []byte(testPackageIndex), nil
+		case indexLibraryFileName:
+			return []byte(testLibraryIndex), nil
+		}
+		return nil, fmt.Errorf("unexpected index %s", name)
+	}
+	t.Cleanup(func() { readBundledIndex = oldRead })
+}
+
+func failProbe(t *testing.T) {
+	t.Helper()
+	oldProbe := probeOfficialIndex
+	probeOfficialIndex = func(context.Context) bool {
+		t.Fatal("official index probe must not be called")
+		return false
+	}
+	t.Cleanup(func() { probeOfficialIndex = oldProbe })
+}
+
+func forceMirrorProbe(t *testing.T) {
+	t.Helper()
 	oldProbe := probeOfficialIndex
 	probeOfficialIndex = func(context.Context) bool { return false }
-	defer func() { probeOfficialIndex = oldProbe }()
+	t.Cleanup(func() { probeOfficialIndex = oldProbe })
+}
+
+func TestSeedBundledIndexesIsOffline(t *testing.T) {
+	stubBundledIndexes(t)
+	failProbe(t)
+
+	m := newTestManager(t)
+	if err := m.EnsureIndexes(context.Background()); err != nil {
+		t.Fatalf("EnsureIndexes: %v", err)
+	}
+	for _, name := range []string{indexPackageFileName, indexLibraryFileName} {
+		data, err := os.ReadFile(filepath.Join(m.dataDir, name))
+		if err != nil {
+			t.Fatalf("read %s: %v", name, err)
+		}
+		if len(data) == 0 {
+			t.Fatalf("%s is empty", name)
+		}
+	}
+	if got := m.readIndexSource(); got != bundledSource {
+		t.Fatalf("index source marker = %q; want %q", got, bundledSource)
+	}
+
+	// A second call must hit the fast path.
+	if err := m.SeedBundledIndexes(); err != nil {
+		t.Fatalf("second SeedBundledIndexes: %v", err)
+	}
+}
+
+func TestSeedBundledIndexesKeepsCurrentIndexes(t *testing.T) {
+	failProbe(t)
+	// If the indexes are already valid, no embedded read should happen.
+	oldRead := readBundledIndex
+	readBundledIndex = func(name string) ([]byte, error) {
+		t.Fatalf("bundled index %s must not be read when indexes are current", name)
+		return nil, nil
+	}
+	defer func() { readBundledIndex = oldRead }()
+
+	m := newTestManager(t)
+	if err := os.MkdirAll(m.dataDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(m.dataDir, indexPackageFileName), []byte(testPackageIndex), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(m.dataDir, indexLibraryFileName), []byte(testLibraryIndex), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.writeIndexSource(officialSource); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.SeedBundledIndexes(); err != nil {
+		t.Fatalf("SeedBundledIndexes: %v", err)
+	}
+}
+
+func TestUpdateIndexesFromMirror(t *testing.T) {
+	forceMirrorProbe(t)
 
 	var mu sync.Mutex
 	counts := map[string]int{}
@@ -55,10 +158,8 @@ func TestEnsureIndexesFromMirror(t *testing.T) {
 	t.Setenv(indexMirrorEnv, srv.URL)
 
 	m := newTestManager(t)
-	ctx := context.Background()
-
-	if err := m.EnsureIndexes(ctx); err != nil {
-		t.Fatalf("EnsureIndexes: %v", err)
+	if _, err := m.UpdateIndexes(context.Background(), nil); err != nil {
+		t.Fatalf("UpdateIndexes: %v", err)
 	}
 	for _, name := range []string{indexPackageFileName, indexLibraryFileName} {
 		data, err := os.ReadFile(filepath.Join(m.dataDir, name))
@@ -75,60 +176,29 @@ func TestEnsureIndexesFromMirror(t *testing.T) {
 	if counts[mirrorPackageIndexPath] != 1 || counts[mirrorLibraryIndexPath] != 1 {
 		t.Fatalf("unexpected request counts: %v", counts)
 	}
-
-	// A second call must hit the fast path without any network requests.
-	if err := m.EnsureIndexes(ctx); err != nil {
-		t.Fatalf("second EnsureIndexes: %v", err)
-	}
-	if counts[mirrorPackageIndexPath] != 1 || counts[mirrorLibraryIndexPath] != 1 {
-		t.Fatalf("EnsureIndexes re-downloaded current indexes: %v", counts)
-	}
-
-	// Removing one index triggers a refresh.
-	if err := os.Remove(filepath.Join(m.dataDir, indexLibraryFileName)); err != nil {
-		t.Fatal(err)
-	}
-	if err := m.EnsureIndexes(ctx); err != nil {
-		t.Fatalf("EnsureIndexes after removal: %v", err)
-	}
-	if _, err := os.Stat(filepath.Join(m.dataDir, indexLibraryFileName)); err != nil {
-		t.Fatalf("library index not restored: %v", err)
-	}
-	if counts[mirrorLibraryIndexPath] != 2 {
-		t.Fatalf("expected library index to be re-downloaded, counts: %v", counts)
-	}
 }
 
-func TestEnsureIndexesOfficialMarkerSkipsNetwork(t *testing.T) {
-	oldProbe := probeOfficialIndex
-	probeOfficialIndex = func(context.Context) bool {
-		t.Fatal("probe must not be called when indexes are current")
-		return false
-	}
-	defer func() { probeOfficialIndex = oldProbe }()
+func TestUpdateIndexesDisabledOffline(t *testing.T) {
+	failProbe(t)
+	t.Setenv(offlineEnv, "1")
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Fatalf("unexpected network request while offline: %s", r.URL.Path)
+	}))
+	defer srv.Close()
+	t.Setenv(indexMirrorEnv, srv.URL)
 
 	m := newTestManager(t)
-	if err := os.MkdirAll(m.dataDir, 0o755); err != nil {
-		t.Fatal(err)
+	if _, err := m.UpdateIndexes(context.Background(), nil); err == nil {
+		t.Fatal("expected an error when updating indexes in offline mode")
 	}
-	if err := os.WriteFile(filepath.Join(m.dataDir, indexPackageFileName), []byte(testPackageIndex), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(m.dataDir, indexLibraryFileName), []byte(testLibraryIndex), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := m.writeIndexSource(officialSource); err != nil {
-		t.Fatal(err)
-	}
-	if err := m.EnsureIndexes(context.Background()); err != nil {
-		t.Fatalf("EnsureIndexes: %v", err)
+	if got := m.readIndexSource(); got != "" {
+		t.Fatalf("index source marker must not be written offline, got %q", got)
 	}
 }
 
 func TestUpdateIndexesRejectsInvalidMirrorData(t *testing.T) {
-	oldProbe := probeOfficialIndex
-	probeOfficialIndex = func(context.Context) bool { return false }
-	defer func() { probeOfficialIndex = oldProbe }()
+	forceMirrorProbe(t)
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {

@@ -55,6 +55,8 @@ export function SearchCores(arg1:string):Promise<Array<toolchain.Core>>;
 
 export function SearchLibraries(arg1:string):Promise<Array<toolchain.Library>>;
 
+export function SelectToolchainBinary():Promise<main.SetupStatus>;
+
 export function SerialClose():Promise<void>;
 
 export function SerialListPorts():Promise<Array<string>>;

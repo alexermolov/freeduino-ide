@@ -1,23 +1,20 @@
 package toolchain
 
 import (
-	"archive/tar"
-	"archive/zip"
 	"bufio"
 	"bytes"
-	"compress/gzip"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
-	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"sync"
+	"time"
 )
 
 // ErrNotFound is returned when the arduino-cli binary cannot be located.
@@ -29,8 +26,6 @@ type EmitFunc func(stream, text string)
 // Manager locates (and if needed downloads) arduino-cli and runs commands
 // using an isolated data directory under the application config folder.
 type Manager struct {
-	ensureMu sync.Mutex
-
 	mu           sync.Mutex
 	bin          string
 	baseDir      string
@@ -78,8 +73,9 @@ func (m *Manager) env() []string {
 	}
 }
 
-// Resolve returns the path to a usable arduino-cli binary, searching the
-// managed copy, then PATH.
+// Resolve returns the path to a usable arduino-cli binary, preferring the
+// managed copy (installed by the user or extracted from the bundled binary),
+// then the copy in PATH.
 func (m *Manager) Resolve() (string, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -89,16 +85,16 @@ func (m *Manager) Resolve() (string, error) {
 		}
 		m.bin = ""
 	}
-	if p, err := exec.LookPath("arduino-cli"); err == nil {
-		m.bin = p
-		return p, nil
-	}
 	managed := filepath.Join(m.binDir, binaryName())
 	if fileExists(managed) {
 		m.bin = managed
 		return managed, nil
 	}
 	if p, ok := m.installBundledBinary(); ok {
+		m.bin = p
+		return p, nil
+	}
+	if p, err := exec.LookPath("arduino-cli"); err == nil {
 		m.bin = p
 		return p, nil
 	}
@@ -111,86 +107,78 @@ func (m *Manager) Ready() bool {
 	return err == nil
 }
 
-// Ensure makes sure arduino-cli is available, downloading it if necessary.
-func (m *Manager) Ensure(ctx context.Context, progress func(string)) (string, error) {
-	if p, err := m.Resolve(); err == nil {
-		return p, nil
+// InstallBinary validates src as an arduino-cli executable and copies it into
+// the managed bin directory so the app can use it without any network access.
+func (m *Manager) InstallBinary(src string) (string, error) {
+	src = strings.TrimSpace(src)
+	if src == "" {
+		return "", errors.New("empty arduino-cli path")
 	}
-	m.ensureMu.Lock()
-	defer m.ensureMu.Unlock()
-	// Re-check after acquiring the lock in case another call downloaded it.
-	if p, err := m.Resolve(); err == nil {
-		return p, nil
-	}
-	if progress != nil {
-		progress("arduino-cli not found, downloading the latest release...")
-	}
-	path, err := m.download(ctx, progress)
+	info, err := os.Stat(src)
 	if err != nil {
-		return "", err
+		return "", fmt.Errorf("arduino-cli binary: %w", err)
 	}
-	m.mu.Lock()
-	m.bin = path
-	m.mu.Unlock()
-	return path, nil
-}
-
-func (m *Manager) download(ctx context.Context, progress func(string)) (string, error) {
-	url, err := downloadURL()
-	if err != nil {
-		return "", err
+	if info.IsDir() {
+		return "", errors.New("arduino-cli path is a directory")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if out, err := exec.CommandContext(ctx, src, "version", "--format", "json").CombinedOutput(); err != nil {
+		return "", fmt.Errorf("not a working arduino-cli binary: %v: %s", err, strings.TrimSpace(string(out)))
 	}
 	if err := os.MkdirAll(m.binDir, 0o755); err != nil {
 		return "", err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
-	if err != nil {
-		return "", err
-	}
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		return "", fmt.Errorf("download arduino-cli: %w", err)
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("download arduino-cli: unexpected status %s", resp.Status)
-	}
-
-	ext := ".tar.gz"
-	if strings.HasSuffix(url, ".zip") {
-		ext = ".zip"
-	}
-	tmp := filepath.Join(os.TempDir(), "freeduino-arduino-cli"+ext)
-	f, err := os.Create(tmp)
-	if err != nil {
-		return "", err
-	}
-	if _, err := io.Copy(f, resp.Body); err != nil {
-		f.Close()
-		os.Remove(tmp)
-		return "", err
-	}
-	f.Close()
-	defer os.Remove(tmp)
-
-	if progress != nil {
-		progress("Extracting arduino-cli...")
-	}
 	dest := filepath.Join(m.binDir, binaryName())
-	if ext == ".zip" {
-		if err := extractZipBinary(tmp, dest); err != nil {
-			return "", err
-		}
-	} else {
-		if err := extractTarGzBinary(tmp, dest); err != nil {
+	if !sameFilePath(src, dest) {
+		if err := copyFileAtomic(src, dest); err != nil {
 			return "", err
 		}
 	}
 	_ = os.Chmod(dest, 0o755)
-	if progress != nil {
-		progress("arduino-cli installed: " + dest)
-	}
+	m.mu.Lock()
+	m.bin = dest
+	m.mu.Unlock()
 	return dest, nil
+}
+
+func sameFilePath(a, b string) bool {
+	aa, errA := filepath.Abs(a)
+	bb, errB := filepath.Abs(b)
+	if errA != nil || errB != nil {
+		return false
+	}
+	if runtime.GOOS == "windows" {
+		return strings.EqualFold(aa, bb)
+	}
+	return aa == bb
+}
+
+func copyFileAtomic(src, dest string) error {
+	in, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	tmp, err := os.CreateTemp(filepath.Dir(dest), filepath.Base(dest)+".tmp-*")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	if _, err := io.Copy(tmp, in); err != nil {
+		tmp.Close()
+		os.Remove(tmpName)
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		os.Remove(tmpName)
+		return err
+	}
+	if err := os.Rename(tmpName, dest); err != nil {
+		os.Remove(tmpName)
+		return err
+	}
+	return nil
 }
 
 // Run executes an arduino-cli command and streams its output through emit.
@@ -270,7 +258,6 @@ func decodeJSON(out string, dest interface{}) error {
 // ---------------------------------------------------------------------------
 
 func (m *Manager) ListBoards(ctx context.Context) ([]Board, error) {
-	_ = m.EnsureIndexes(ctx)
 	var raw struct {
 		Boards []struct {
 			Name string `json:"name"`
@@ -300,7 +287,6 @@ type rawDetectedPort struct {
 }
 
 func (m *Manager) ListPorts(ctx context.Context) ([]Port, error) {
-	_ = m.EnsureIndexes(ctx)
 	var raw struct {
 		DetectedPorts []rawDetectedPort `json:"detected_ports"`
 		Ports         []rawDetectedPort `json:"ports"`
@@ -373,7 +359,7 @@ func (m *Manager) ListCores(ctx context.Context) ([]Core, error) {
 }
 
 func (m *Manager) SearchCores(ctx context.Context, query string) ([]Core, error) {
-	_ = m.EnsureIndexes(ctx)
+	_ = m.SeedBundledIndexes()
 	out, err := m.Run(ctx, nil, "core", "search", query, "--format", "json")
 	if err != nil {
 		return nil, fmt.Errorf("%w: %s", err, strings.TrimSpace(out))
@@ -410,7 +396,7 @@ func (m *Manager) ListLibraries(ctx context.Context) ([]Library, error) {
 }
 
 func (m *Manager) SearchLibraries(ctx context.Context, query string) ([]Library, error) {
-	_ = m.EnsureIndexes(ctx)
+	_ = m.SeedBundledIndexes()
 	var raw struct {
 		Libraries []struct {
 			Name   string `json:"name"`
@@ -466,96 +452,10 @@ func binaryName() string {
 	return "arduino-cli"
 }
 
-func downloadURL() (string, error) {
-	const base = "https://downloads.arduino.cc/arduino-cli/arduino-cli_latest_"
-	switch runtime.GOOS {
-	case "windows":
-		if runtime.GOARCH == "arm64" {
-			return base + "Windows_ARM64.zip", nil
-		}
-		return base + "Windows_64bit.zip", nil
-	case "darwin":
-		if runtime.GOARCH == "arm64" {
-			return base + "macOS_ARM64.tar.gz", nil
-		}
-		return base + "macOS_64bit.tar.gz", nil
-	case "linux":
-		if runtime.GOARCH == "arm64" {
-			return base + "Linux_ARM64.tar.gz", nil
-		}
-		return base + "Linux_64bit.tar.gz", nil
-	}
-	return "", fmt.Errorf("unsupported platform %s/%s", runtime.GOOS, runtime.GOARCH)
-}
-
 func fileExists(p string) bool {
 	if p == "" {
 		return false
 	}
 	info, err := os.Stat(p)
 	return err == nil && !info.IsDir()
-}
-
-func extractZipBinary(zipPath, dest string) error {
-	zr, err := zip.OpenReader(zipPath)
-	if err != nil {
-		return err
-	}
-	defer zr.Close()
-	for _, f := range zr.File {
-		if f.FileInfo().IsDir() {
-			continue
-		}
-		if strings.EqualFold(filepath.Base(f.Name), binaryName()) {
-			rc, err := f.Open()
-			if err != nil {
-				return err
-			}
-			defer rc.Close()
-			return writeFileFromReader(dest, rc)
-		}
-	}
-	return errors.New("arduino-cli binary not found in archive")
-}
-
-func extractTarGzBinary(tarPath, dest string) error {
-	f, err := os.Open(tarPath)
-	if err != nil {
-		return err
-	}
-	defer f.Close()
-	gz, err := gzip.NewReader(f)
-	if err != nil {
-		return err
-	}
-	defer gz.Close()
-	tr := tar.NewReader(gz)
-	for {
-		hdr, err := tr.Next()
-		if err == io.EOF {
-			break
-		}
-		if err != nil {
-			return err
-		}
-		if hdr.Typeflag != tar.TypeReg {
-			continue
-		}
-		if strings.EqualFold(filepath.Base(hdr.Name), binaryName()) {
-			return writeFileFromReader(dest, tr)
-		}
-	}
-	return errors.New("arduino-cli binary not found in archive")
-}
-
-func writeFileFromReader(dest string, r io.Reader) error {
-	f, err := os.Create(dest)
-	if err != nil {
-		return err
-	}
-	if _, err := io.Copy(f, r); err != nil {
-		f.Close()
-		return err
-	}
-	return f.Close()
 }

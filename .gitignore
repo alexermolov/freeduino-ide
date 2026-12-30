@@ -3,3 +3,6 @@ node_modules
 frontend/dist
 internal/toolchain/bundled/arduino-cli-*
 internal/toolchain/starter/libraries/
+internal/toolchain/starter/core-*.tar.gz
+internal/toolchain/indexes/*.json
+internal/toolchain/indexes/*.gz

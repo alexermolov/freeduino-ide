@@ -18,11 +18,12 @@ export default function SetupOverlay() {
         <h2>Setting up the toolchain</h2>
         <p>
           Freeduino IDE uses <code>arduino-cli</code> to compile and upload sketches. It was not
-          found on your system.
+          found in the bundled binaries, in PATH, or in the application data folder.
         </p>
         <p>
-          Click below to download the latest <code>arduino-cli</code> release automatically into the
-          application data folder.
+          Put <code>arduino-cli</code> into the application <code>bin</code> folder, add it to PATH,
+          or select a local executable below. The application never downloads anything from the
+          internet.
         </p>
         {installing ? (
           <div className="progress">
@@ -35,7 +36,7 @@ export default function SetupOverlay() {
           </div>
         ) : (
           <button className="btn primary big" onClick={() => install()}>
-            <Wrench size={16} /> Download arduino-cli
+            <Wrench size={16} /> Select arduino-cli executable
           </button>
         )}
         {error && <div className="overlay-error">{error}</div>}

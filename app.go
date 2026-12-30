@@ -48,16 +48,17 @@ func NewApp() *App {
 func (a *App) startup(ctx context.Context) {
 	a.ctx = ctx
 	_ = os.MkdirAll(a.tc.WorkspaceDir(), 0o755)
+	// Seed everything that ships with the app from local embedded copies;
+	// startup never touches the network.
+	if err := a.tc.SeedBundledIndexes(); err != nil {
+		println("seed bundled indexes:", err.Error())
+	}
+	if err := a.tc.SeedStarterCore(); err != nil {
+		println("seed starter core:", err.Error())
+	}
 	if err := a.tc.SeedStarterLibraries(); err != nil {
 		println("seed starter libraries:", err.Error())
 	}
-	// Pre-fetch the package and library indexes in the background so boards
-	// and libraries become available without requiring a manual update.
-	go func() {
-		if err := a.tc.EnsureIndexes(ctx); err != nil {
-			println("ensure indexes:", err.Error())
-		}
-	}()
 
 	a.startDeviceWatcher(ctx)
 }
@@ -203,12 +204,29 @@ func (a *App) toolchainVersion() string {
 	return ""
 }
 
-// EnsureToolchain locates or downloads arduino-cli.
+// EnsureToolchain resolves an available arduino-cli. It never downloads
+// anything; when no binary is available the user can pick a local one with
+// SelectToolchainBinary.
 func (a *App) EnsureToolchain() (SetupStatus, error) {
-	progress := func(msg string) {
-		wailsruntime.EventsEmit(a.ctx, "setup:progress", msg)
+	if _, err := a.tc.Resolve(); err != nil {
+		return a.GetSetupStatus(), errors.New("arduino-cli not found: install it into PATH or select a local binary")
 	}
-	if _, err := a.tc.Ensure(a.ctx, progress); err != nil {
+	return a.GetSetupStatus(), nil
+}
+
+// SelectToolchainBinary asks the user for a local arduino-cli executable and
+// installs it into the managed bin directory.
+func (a *App) SelectToolchainBinary() (SetupStatus, error) {
+	path, err := wailsruntime.OpenFileDialog(a.ctx, wailsruntime.OpenDialogOptions{
+		Title: "Select arduino-cli executable",
+	})
+	if err != nil {
+		return a.GetSetupStatus(), err
+	}
+	if path == "" {
+		return a.GetSetupStatus(), nil
+	}
+	if _, err := a.tc.InstallBinary(path); err != nil {
 		return a.GetSetupStatus(), err
 	}
 	return a.GetSetupStatus(), nil
@@ -283,11 +301,28 @@ func (a *App) UninstallLibrary(name string) (BuildResult, error) {
 // installCommand runs a core/library management command and refreshes the
 // completion index since installed headers may have changed.
 func (a *App) installCommand(args ...string) (BuildResult, error) {
-	// Make sure the indexes are present so core/library installs resolve URLs.
-	_ = a.tc.EnsureIndexes(a.ctx)
+	if toolchain.IsOffline() && installNeedsNetwork(args) {
+		return BuildResult{}, errors.New("offline mode is enabled (FREEDUINO_OFFLINE): installing from the internet is disabled")
+	}
+	// Make sure the indexes are present so core/library installs resolve URLs
+	// from the local copies; this never touches the network.
+	_ = a.tc.SeedBundledIndexes()
 	res, err := a.runCommand(a.ctx, args...)
 	a.tc.InvalidateCompletions()
 	return res, err
+}
+
+func installNeedsNetwork(args []string) bool {
+	if len(args) < 2 {
+		return false
+	}
+	switch args[0] {
+	case "core":
+		return args[1] == "install" || args[1] == "upgrade"
+	case "lib":
+		return args[1] == "install"
+	}
+	return false
 }
 
 // GetCompletionIndex returns code-completion symbols scanned from the
@@ -365,6 +400,10 @@ func (a *App) build(req BuildRequest, upload bool) (BuildResult, error) {
 		args = append(args, "--verbose")
 	}
 	args = append(args, sketchDir)
+
+	// Make sure the embedded indexes are present so arduino-cli does not try to
+	// download them while compiling or uploading.
+	_ = a.tc.SeedBundledIndexes()
 
 	return a.runCommand(ctx, args...)
 }
