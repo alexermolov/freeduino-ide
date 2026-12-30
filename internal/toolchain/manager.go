@@ -314,20 +314,53 @@ func (m *Manager) ListPorts(ctx context.Context) ([]Port, error) {
 }
 
 type rawCore struct {
-	ID               string `json:"id"`
-	Name             string `json:"name"`
-	Author           string `json:"author"`
-	InstalledVersion string `json:"installed_version"`
-	LatestVersion    string `json:"latest_version"`
+	ID               string                    `json:"id"`
+	Name             string                    `json:"name"`
+	Author           string                    `json:"author"`
+	Maintainer       string                    `json:"maintainer"`
+	InstalledVersion string                    `json:"installed_version"`
+	LatestVersion    string                    `json:"latest_version"`
+	Releases         map[string]rawCoreRelease `json:"releases"`
+}
+
+// rawCoreRelease is a single version entry of a platform as reported by
+// arduino-cli 1.x (core search/list --format json). The display name lives
+// inside the release instead of the top-level platform object.
+type rawCoreRelease struct {
+	Name string `json:"name"`
+}
+
+// rawCoreName resolves the platform display name. Older arduino-cli versions
+// put it at the top level; 1.x nests it under releases[<version>].name.
+func rawCoreName(c rawCore) string {
+	if c.Name != "" {
+		return c.Name
+	}
+	if r, ok := c.Releases[c.LatestVersion]; ok && r.Name != "" {
+		return r.Name
+	}
+	if r, ok := c.Releases[c.InstalledVersion]; ok && r.Name != "" {
+		return r.Name
+	}
+	for _, r := range c.Releases {
+		if r.Name != "" {
+			return r.Name
+		}
+	}
+	return ""
 }
 
 func mapCores(raw []rawCore) []Core {
 	out := make([]Core, 0, len(raw))
 	for _, c := range raw {
+		author := c.Author
+		if author == "" {
+			author = c.Maintainer
+		}
 		out = append(out, Core{
 			ID:               c.ID,
-			Name:             c.Name,
-			Author:           c.Author,
+			Name:             rawCoreName(c),
+			Author:           author,
 			InstalledVersion: c.InstalledVersion,
 			LatestVersion:    c.LatestVersion,
 			Installed:        c.InstalledVersion != "",
@@ -338,7 +371,7 @@ func mapCores(raw []rawCore) []Core {
 
 func parseCores(out string) ([]Core, error) {
 	var arr []rawCore
-	if err := decodeJSON(out, &arr); err == nil && len(arr) > 0 {
+	if err := decodeJSON(out, &arr); err == nil {
 		return mapCores(arr), nil
 	}
 	var obj struct {
@@ -350,9 +383,25 @@ func parseCores(out string) ([]Core, error) {
 	return mapCores(obj.Platforms), nil
 }
 
+// ListCores returns the platforms shown in the Boards Manager: everything the
+// indexes offer (with install status), not only installed cores.
 func (m *Manager) ListCores(ctx context.Context) ([]Core, error) {
+	_ = m.SeedBundledIndexes()
+	// "core search" without keywords lists every platform in the indexes, while
+	// "core list" only reports installed ones. Prefer the full listing so an
+	// index update is reflected in the UI, and fall back to "core list" when
+	// searching fails (missing indexes on an unseeded build).
+	searchOut, searchErr := m.Run(ctx, nil, "core", "search", "", "--format", "json")
+	if searchErr == nil {
+		if cores, err := parseCores(searchOut); err == nil {
+			return cores, nil
+		}
+	}
 	out, err := m.Run(ctx, nil, "core", "list", "--format", "json")
 	if err != nil {
+		if searchErr != nil {
+			return nil, fmt.Errorf("%w: %s", searchErr, strings.TrimSpace(searchOut))
+		}
 		return nil, fmt.Errorf("%w: %s", err, strings.TrimSpace(out))
 	}
 	return parseCores(out)
